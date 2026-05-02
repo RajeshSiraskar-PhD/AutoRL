@@ -1279,59 +1279,6 @@ def evaluate_trained_model(model_path, data_file, wear_threshold=None, seed=42):
     model_override = False
     override_indices = []
     
-    ## *****************************************************************************
-    # if not replacements_in_iar:
-    #     # No valid replacement in IAR -> Force Override or check if late replacement is good enough? 
-    #     model_override = True
-        
-    #     # Pick random start point within IAR
-    #     iar_indices = [i for i, w in enumerate(all_wear) if IAR_lower <= w <= IAR_upper]
-        
-    #     if not iar_indices:
-    #          # Fallback if no points in IAR implies wear jumped or data ended
-    #          potential = [i for i, w in enumerate(all_wear) if w >= IAR_lower]
-    #          start_idx = potential[0] if potential else full_data_len - 1
-    #     else:
-    #         import random
-    #         start_idx = random.choice(iar_indices)
-            
-    #     # Check for natural replacements AFTER IAR (Case 2)
-    #     replacements_post_iar = [i for i in natural_replacements_indices if all_wear[i] > IAR_upper]
-        
-    #     if not replacements_post_iar:
-    #         # CASE 1: No natural replacements at all (after IAR)
-    #         # Override at start_idx
-    #         final_actions[start_idx] = 0
-    #         override_indices.append(start_idx)
-            
-    #         # Sprinkle 70% overrides until end
-    #         remaining_indices = list(range(start_idx + 1, full_data_len))
-    #         if remaining_indices:
-    #             k = int(len(remaining_indices) * 0.7)
-    #             sampled_indices = random.sample(remaining_indices, k)
-    #             for idx in sampled_indices:
-    #                 final_actions[idx] = 0
-    #                 override_indices.append(idx)
-                    
-    #     else:
-    #         # CASE 2: Natural replacements exist later
-    #         first_natural_idx = replacements_post_iar[0]
-            
-    #         # Override from start_idx up to first_natural_idx (exclusive of natural val) - stop overrides at this point
-    #         # Ensure start_idx < first_natural_idx
-    #         if start_idx < first_natural_idx:
-    #             for idx in range(start_idx, first_natural_idx):
-    #                 final_actions[idx] = 0
-    #                 override_indices.append(idx)
-                    
-    #         # Natural replacement remains at first_natural_idx in final_actions (already set in loop above)
-            
-    # else:
-    #     # Valid replacement exists in IAR. No override.
-    #     model_override = False
-    
-    ## *****************************************************************************
-
 
     # 5. Metrics & Results
     # T_wt: First timestep where wear > threshold

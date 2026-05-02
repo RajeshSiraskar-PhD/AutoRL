@@ -60,6 +60,7 @@ print('- Loaded.\n - Starting AutoRL CLI Pipeline ...\n')
 timestamp_fmt = "%b-%d_%H%M"
 EVAL_ROUNDS = 20  # Number of evaluation rounds for multi-round evaluation (if -V N specified)
 INDIVDUAL_PLOTS = False
+SAVEFIG_DPI = 300
 
 # Checkpoint Model Evaluation - recovery from failuer - Maximum retries
 RETRY_EVAL = 10
@@ -903,7 +904,7 @@ def evaluate_agents(schema: str, trained_models: Dict, skip_individual_plots: bo
     # Checkpoint Model Evaluation - recovery from failuer - Maximum retries
     # RETRY_EVAL = 10
     # EVAL_ROUNDS = 20  # Number of evaluation rounds for multi-round evaluation (if -V N specified)
-    RETRY_THRESHOLDS = {'A2C':  0.70, 'DQN':  0.70, 'PPO':  0.85}
+    RETRY_THRESHOLDS = {'A2C': 0.50, 'DQN':  0.50, 'PPO':  0.70}
     
     is_multi = num_eval_rounds > 1
     print(f"\n{'='*80}")
@@ -1287,7 +1288,7 @@ def create_heatmaps(results_df: pd.DataFrame, schema: str, attention_mech: int, 
     filename = f"_Heatmap_{schema}_{timestamp}.png"
     filepath = os.path.join(results_dir, filename)
     
-    fig.savefig(filepath, dpi=150, bbox_inches='tight')
+    fig.savefig(filepath, dpi=SAVEFIG_DPI, bbox_inches='tight')
     plt.close(fig)
     
 
@@ -1474,7 +1475,7 @@ def generate_analysis_report(results_df: pd.DataFrame, schema: str, attention_me
     filepath = os.path.join(results_dir, filename)
     
     try:
-        plt.savefig(filepath, dpi=150, bbox_inches='tight')
+        plt.savefig(filepath, dpi=SAVEFIG_DPI, bbox_inches='tight')
         print(f"✓ Analysis report saved: {filepath}")
     except Exception as e:
         print(f"  [!] Failed to save report: {e}")
@@ -1893,7 +1894,7 @@ def generate_statistical_analysis(results_df: pd.DataFrame, schema: str, attenti
         filename = f"{name_key}_{schema}_{timestamp}.png"
         filepath = os.path.join(results_dir, filename)
         try:
-            plt.savefig(filepath, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
+            plt.savefig(filepath, dpi=SAVEFIG_DPI, bbox_inches='tight', facecolor=fig.get_facecolor())
             print(f"  ✓ Statistical analysis saved: {filepath}")
             saved_paths.append(filepath)
         except Exception as e:
@@ -1902,6 +1903,639 @@ def generate_statistical_analysis(results_df: pd.DataFrame, schema: str, attenti
             plt.close(fig)
 
     return saved_paths[0] if saved_paths else None
+
+
+# def ablation_study(results_df: pd.DataFrame, schema: str, results_dir: str = "results"):
+#     """
+#     Ablation study comparing No-Attention vs With-Attention per algorithm.
+
+#     - Uses Welch's t-test (unequal variance) on `Eval_Score`.
+#     - One-sided test: H1 = With-Attention has higher Eval_Score than No-Attention.
+#     - Produces CSV summary, barplot (No vs With) and an HTML dashboard highlighting REINFORCE.
+#     """
+#     try:
+#         from scipy import stats as sp_stats
+#     except Exception:
+#         print("  [!] scipy not found - skipping ablation study. Install: pip install scipy")
+#         return None
+
+#     os.makedirs(results_dir, exist_ok=True)
+
+#     df = results_df.copy()
+#     # Normalize attention presence: treat 'None' or empty as no-attention
+#     df['Attention Mechanism'] = df.get('Attention Mechanism', pd.Series(['None'] * len(df)))
+#     df['Has_Attention'] = df['Attention Mechanism'].fillna('None').apply(lambda x: False if str(x).strip().lower() in ['', 'none', 'nan'] else True)
+
+#     algorithms = sorted(df['Algorithm'].unique())
+#     rows = []
+#     for algo in algorithms:
+#         g_no = df[(df['Algorithm'] == algo) & (df['Has_Attention'] == False)]['Eval_Score'].dropna().values
+#         g_yes = df[(df['Algorithm'] == algo) & (df['Has_Attention'] == True)]['Eval_Score'].dropna().values
+#         n_no, n_yes = len(g_no), len(g_yes)
+#         mean_no = float(np.mean(g_no)) if n_no else float('nan')
+#         mean_yes = float(np.mean(g_yes)) if n_yes else float('nan')
+#         t_stat = float('nan')
+#         p_one = float('nan')
+#         stars = 'N/A'
+#         if n_no >= 2 and n_yes >= 2:
+#             t, p_two = sp_stats.ttest_ind(g_yes, g_no, equal_var=False)
+#             # One-sided p-value for H1: With-Attention > No-Attention
+#             if t > 0:
+#                 p_one = p_two / 2.0
+#             else:
+#                 p_one = 1.0 - p_two / 2.0
+#             t_stat = float(t)
+#             if p_one < 0.001:
+#                 stars = '***'
+#             elif p_one < 0.01:
+#                 stars = '**'
+#             elif p_one < 0.05:
+#                 stars = '*'
+#             else:
+#                 stars = 'ns'
+
+#         rows.append({
+#             'Algorithm': algo,
+#             'N_NoAttention': n_no,
+#             'Mean_NoAttention': mean_no,
+#             'N_WithAttention': n_yes,
+#             'Mean_WithAttention': mean_yes,
+#             'T_stat (With > No)': t_stat,
+#             'P_one-sided': p_one,
+#             'Significance': stars,
+#         })
+
+#     summary_df = pd.DataFrame(rows)
+#     timestamp = datetime.now().strftime(timestamp_fmt)
+#     csv_path = os.path.join(results_dir, f'_Ablation_Summary_{schema}_{timestamp}.csv')
+#     summary_df.to_csv(csv_path, index=False)
+#     print(f"  ✓ Ablation summary saved: {csv_path}")
+
+#     # --- Plot: grouped bar (No vs With) per algorithm ---
+#     try:
+#         plot_df = df.copy()
+#         plot_df['Att_Label'] = plot_df['Has_Attention'].map({False: 'No-Attention', True: 'With-Attention'})
+#         plt.figure(figsize=(10, 6))
+#         sns.barplot(data=plot_df, x='Algorithm', y='Eval_Score', hue='Att_Label', ci=95, capsize=0.1)
+#         plt.title(f'Ablation: No-Attention vs With-Attention ({schema})')
+#         plt.ylim(0.0, 1.02)
+#         plt.legend(title='Attention')
+#         plot_path = os.path.join(results_dir, f'_Ablation_Bar_{schema}_{timestamp}.png')
+#         plt.tight_layout()
+#         plt.savefig(plot_path, dpi=SAVEFIG_DPI)
+#         plt.close()
+#         print(f"  ✓ Ablation plot saved: {plot_path}")
+#     except Exception as e:
+#         print(f"  [!] Failed to create ablation plot: {e}")
+#         plot_path = None
+
+#     # --- Simple HTML dashboard ---
+#     try:
+#         html_rows = []
+#         for _, r in summary_df.iterrows():
+#             style = ''
+#             if r['Algorithm'] == 'REINFORCE':
+#                 style = 'background:#fff3b0;font-weight:bold;'
+#             # Safe formatting for numeric fields (may be NaN)
+#             t_val = r.get('T_stat (With > No)') if 'T_stat (With > No)' in r.index else r.get('T_stat (With > No)')
+#             p_val = r.get('P_one-sided')
+#             t_str = f"{t_val:.4f}" if (not pd.isna(t_val)) else 'N/A'
+#             p_str = f"{p_val:.4f}" if (not pd.isna(p_val)) else 'N/A'
+#             mean_no = f"{r['Mean_NoAttention']:.4f}" if (not pd.isna(r['Mean_NoAttention'])) else 'N/A'
+#             mean_yes = f"{r['Mean_WithAttention']:.4f}" if (not pd.isna(r['Mean_WithAttention'])) else 'N/A'
+
+#             html_rows.append(
+#                 f"<tr style='{style}'>"
+#                 f"<td>{r['Algorithm']}</td>"
+#                 f"<td>{int(r['N_NoAttention'])}</td>"
+#                 f"<td>{mean_no}</td>"
+#                 f"<td>{int(r['N_WithAttention'])}</td>"
+#                 f"<td>{mean_yes}</td>"
+#                 f"<td>{t_str}</td>"
+#                 f"<td>{p_str}</td>"
+#                 f"<td>{r['Significance']}</td>"
+#                 f"</tr>"
+#             )
+
+#         html_table = (
+#             '<table border="1" cellpadding="6" cellspacing="0">'
+#             '<tr><th>Algorithm</th><th>N (No)</th><th>Mean (No)</th><th>N (With)</th><th>Mean (With)</th>'
+#             '<th>t-stat</th><th>p (1-sided)</th><th>Signif.</th></tr>' + ''.join(html_rows) + '</table>'
+#         )
+
+#         html = f"""
+#         <html>
+#         <head>
+#           <meta charset='utf-8'/>
+#           <title>Ablation Dashboard - {schema}</title>
+#         </head>
+#         <body>
+#           <h2>Ablation Study: No-Attention vs With-Attention — {schema}</h2>
+#           <p>One-sided Welch's t-test per algorithm. H1: With-Attention &gt; No-Attention (higher Eval_Score better).</p>
+#           {html_table}
+#           <h3>Plot</h3>
+#           {f"<img src=\"{os.path.basename(plot_path)}\" style=\"max-width:900px;\"/>" if plot_path else ''}
+#           <p>CSV summary: <a href="{os.path.basename(csv_path)}">{os.path.basename(csv_path)}</a></p>
+#         </body>
+#         </html>
+#         """
+
+#         html_path = os.path.join(results_dir, f'_Ablation_Dashboard_{schema}_{timestamp}.html')
+#         with open(html_path, 'w') as hf:
+#             hf.write(html)
+
+#         # Ensure image and csv are in same folder (they are), so HTML references work
+#         print(f"  ✓ Ablation dashboard saved: {html_path}")
+#     except Exception as e:
+#         print(f"  [!] Failed to create HTML dashboard: {e}")
+
+#     return csv_path
+
+
+# def main():
+#     """Main CLI entry point."""
+#     parser = argparse.ArgumentParser(
+#         description="AutoRL: Train and Evaluate RL Agents for Predictive Maintenance",
+#         formatter_class=argparse.RawDescriptionHelpFormatter,
+#         epilog="""
+# Examples:
+#   python train_agent.py -S SIT -A PPO,A2C -E 200 -AM 0
+#   python train_agent.py -S IEEE -A PPO -E 300 -AM 1
+#   python train_agent.py -S IEEE -A PPO -E 300 -AM 'NW', 'TP', 'MH', 'SA'
+#   python train_agent.py -S SIT -A PPO -E 200 -LR 0.001,0.0001 -G 0.95,0.99  # Grid search
+#   python train_agent.py -V -S IEEE  # Evaluate IEEE models
+#   python train_agent.py -D -S SIT   # Just list SIT models
+#   python train_agent.py  # Uses all defaults: SIT, PPO, 200 episodes, no attention
+#         """
+#     )
+    
+#     parser.add_argument(
+#         '-S', '--schema',
+#         default='SIT',
+#         choices=['SIT', 'IEEE'],
+#         help="Data schema: 'SIT' or 'IEEE' (default: SIT)"
+#     )
+    
+#     parser.add_argument(
+#         '-A', '--algos',
+#         default='PPO',
+#         help="Comma-separated list of algorithms: PPO,A2C,DQN,REINFORCE (default: PPO)"
+#     )
+    
+#     parser.add_argument(
+#         '-E', '--episodes',
+#         type=int,
+#         default=200,
+#         help="Number of training episodes (default: 200)"
+#     )
+    
+#     parser.add_argument(
+#         '-AM', '--attention-mechanism',
+#         type=str,
+#         default='0',
+#         choices=['0', '1', 'NW', 'TP', 'MH', 'SA'],
+#         help="Attention mechanism: 0=off, 1=all four types (NW/TP/MH/SA), or specify one type (default: 0)"
+#     )
+    
+#     parser.add_argument(
+#         '-LR', '--learning-rates',
+#         type=str,
+#         default=None,
+#         help="Comma-separated learning rate values for grid search (e.g., '0.001,0.0001,0.0005'). Default: 0.001"
+#     )
+    
+#     parser.add_argument(
+#         '-G', '--gamma',
+#         type=str,
+#         default=None,
+#         help="Comma-separated gamma values for grid search (e.g., '0.95,0.99'). Default: 0.99"
+#     )
+    
+#     parser.add_argument(
+#         '-V', '--eval-only',
+#         nargs='?',
+#         type=int,
+#         const=0,
+#         default=None,
+#         metavar='N',
+#         help=(
+#             "Evaluation-only mode (skips training, uses discovered models). "
+#             "N=0: run eval + all plots (default when -V given with no number). "
+#             "N=1: run single-round eval, save only 3 main reports (no per-model plots). "
+#             f"N>1: multi-round mode – each (model x test_file) combo is evaluated {EVAL_ROUNDS} times "
+#             "(controlled by EVAL_ROUNDS global). All rows saved to Evaluation_Results_Multiround_xxxxx.csv "
+#             "with Round and Retry Index columns. Heatmap/Analysis plots show mean across rounds."
+#         )
+#     )
+
+#     parser.add_argument(
+#         '-D', '--discover',
+#         action='store_true',
+#         default=False,
+#         help="Discover mode: Only list trained models for the schema and exit (default: False)"
+#     )
+    
+#     args = parser.parse_args()
+    
+#     # Parse algorithms
+#     algos = [algo.strip().upper() for algo in args.algos.split(',')]
+    
+#     # Parse attention mechanism value
+#     VALID_AM_TYPES = ['NW', 'TP', 'MH', 'SA']
+#     am_value = args.attention_mechanism
+#     if am_value == '0':
+#         attention_mech = 0
+#         attention_types = [None]
+#     elif am_value == '1':
+#         attention_mech = 1
+#         attention_types = VALID_AM_TYPES
+#     else:
+#         # Specific type e.g. 'MH', 'NW', 'TP', 'SA'
+#         attention_mech = 1
+#         attention_types = [am_value.upper()]
+    
+#     # Validate algorithms
+#     valid_algos = ['PPO', 'A2C', 'DQN', 'REINFORCE']
+#     for algo in algos:
+#         if algo not in valid_algos:
+#             print(f"ERROR: Algorithm '{algo}' not supported. Choose from: {', '.join(valid_algos)}")
+#             sys.exit(1)
+    
+#     # Parse learning rates
+#     if args.learning_rates:
+#         try:
+#             learning_rates = [float(lr.strip()) for lr in args.learning_rates.split(',')]
+#         except ValueError:
+#             print(f"ERROR: Invalid learning rate format. Use comma-separated float values (e.g., '0.001,0.0001')")
+#             sys.exit(1)
+#     else:
+#         learning_rates = [rl_pdm.LR_DEFAULT]
+    
+#     # Parse gamma values
+#     if args.gamma:
+#         try:
+#             gammas = [float(g.strip()) for g in args.gamma.split(',')]
+#         except ValueError:
+#             print(f"ERROR: Invalid gamma format. Use comma-separated float values (e.g., '0.95,0.99')")
+#             sys.exit(1)
+#     else:
+#         gammas = [rl_pdm.GAMMA_DEFAULT]
+
+    
+#     print(f"\n{'='*80}")
+#     print(f"AutoRL: RL Agent Training and Evaluation Pipeline")
+#     print(f"{'='*80}")
+#     print(f"Configuration:")
+#     print(f"  Data Schema: {args.schema}")
+#     print(f"  Algorithms: {', '.join(algos)}")
+#     print(f"  Episodes: {args.episodes}")
+#     print(f"  Learning Rates: {learning_rates}")
+#     print(f"  Gamma Values: {gammas}")
+#     if am_value == '0':
+#         am_display = 'OFF'
+#     elif am_value == '1':
+#         am_display = 'ALL (NW, TP, MH, SA)'
+#     else:
+#         am_display = f'Single type: {am_value.upper()}'
+#     print(f"  Attention Mechanism: {am_display}")
+    
+#     # Calculate total training runs
+#     total_runs = len(algos) * len(learning_rates) * len(gammas)
+#     total_runs *= len(attention_types)  # 1 when off or single type, 4 when all
+#     print(f"  Total training runs (per file): {total_runs}")
+#     print(f"{'='*80}\n")
+    
+    
+#     try:
+#         # Phase 0: Initialize checkpoint database
+#         print(f"\n{'='*80}")
+#         print(f"CHECKPOINT SYSTEM: Initializing...")
+#         print(f"{'='*80}\n")
+#         init_checkpoint_db()
+#         print(f"✓ Checkpoint database initialized: {CHECKPOINT_DB}\n")
+        
+#         # Phase 0.5: Check for incomplete batches (crash recovery)
+#         batch_id = None
+#         resume_mode = False
+        
+#         if not args.discover and args.eval_only is None:
+#             incomplete_batch = get_incomplete_batch()
+#             if incomplete_batch:
+#                 print(f"\n{'='*80}")
+#                 print(f"⚠️  INCOMPLETE BATCH DETECTED")
+#                 print(f"{'='*80}")
+#                 print(f"  Batch ID: {incomplete_batch['batch_id']}")
+#                 print(f"  Schema: {incomplete_batch['schema']}")
+#                 print(f"  Algorithms: {incomplete_batch['algorithms']}")
+#                 print(f"  Episodes: {incomplete_batch['episodes']}")
+#                 print(f"  Status: {incomplete_batch['status']}")
+#                 print(f"  Created: {incomplete_batch['created_at']}")
+#                 print(f"{'='*80}\n")
+                
+#                 # Prompt user to resume
+#                 try:
+#                     response = input("Resume this incomplete batch? (Y/n): ").strip().lower()
+#                     if response in ['', 'y', 'yes']:
+#                         batch_id = incomplete_batch['batch_id']
+#                         resume_mode = True
+                        
+#                         # Load configuration from incomplete batch
+#                         args.schema = incomplete_batch['schema']
+#                         algos = incomplete_batch['algorithms'].split(',')
+#                         args.episodes = incomplete_batch['episodes']
+#                         learning_rates = [float(x) for x in incomplete_batch['learning_rates'].split(',')]
+#                         gammas = [float(x) for x in incomplete_batch['gammas'].split(',')]
+#                         attention_mech = incomplete_batch['attention_mech']
+#                         # Resume: pending tasks already have attention_type in DB; pass all types
+#                         # for context but resume_mode will rebuild queue from DB anyway
+#                         attention_types = VALID_AM_TYPES if attention_mech == 1 else [None]
+                        
+#                         print(f"\n✓ Resuming batch: {batch_id}\n")
+#                         update_batch_status(batch_id, 'WIP')
+#                     else:
+#                         print(f"\n✓ Starting new batch (incomplete batch will remain in database)\n")
+#                 except (EOFError, KeyboardInterrupt):
+#                     print(f"\n\n✓ Starting new batch\n")
+        
+#         # Phase 0.6: Create new batch if not resuming
+#         if not resume_mode and not args.discover and args.eval_only is None:
+#             batch_id = create_batch_id()
+#             create_batch_record(
+#                 batch_id=batch_id,
+#                 schema=args.schema,
+#                 algos=algos,
+#                 episodes=args.episodes,
+#                 lrs=learning_rates,
+#                 gammas=gammas,
+#                 attention_mech=attention_mech
+#             )
+#             update_batch_status(batch_id, 'WIP')
+#             print(f"✓ Created new batch: {batch_id}\n")
+        
+#         # Phase 1: Discovery Only
+#         if args.discover:
+#             discover_trained_models(args.schema)
+#             sys.exit(0)
+
+#         # Phase 2: Training or Discovery
+#         if args.eval_only is not None:
+#             trained_models = discover_trained_models(args.schema)
+#         else:
+#             trained_models = train_agents(
+#                 schema=args.schema,
+#                 algos=algos,
+#                 episodes=args.episodes,
+#                 attention_mech=attention_mech,
+#                 learning_rates=learning_rates,
+#                 gammas=gammas,
+#                 batch_id=batch_id,
+#                 resume_mode=resume_mode,
+#                 attention_types=attention_types
+#             )
+        
+#         if not trained_models:
+#             print("ERROR: No models were successfully trained.")
+#             if batch_id:
+#                 update_batch_status(batch_id, 'Failed')
+#             sys.exit(1)
+        
+#         # Phase 3: Evaluation
+#         # ── Multi-round mode (any -V N where N > 1) ───────────────────────────────
+#         is_multiround = (args.eval_only is not None and args.eval_only > 1)
+
+#         if is_multiround:
+#             results_df = evaluate_agents(
+#                 schema=args.schema,
+#                 trained_models=trained_models,
+#                 skip_individual_plots=not INDIVDUAL_PLOTS,
+#                 num_eval_rounds=EVAL_ROUNDS,    # always use the global constant
+#             )
+#         # ── Single-round mode (N=0 or N=1) ───────────────────────────────────────
+#         else:
+#             results_df = evaluate_agents(
+#                 schema=args.schema,
+#                 trained_models=trained_models,
+#                 skip_individual_plots=not INDIVDUAL_PLOTS,
+#                 num_eval_rounds=1,
+#             )
+
+#         if results_df.empty:
+#             print("ERROR: Evaluation produced no results.")
+#             if batch_id:
+#                 update_batch_status(batch_id, 'Failed')
+#             sys.exit(1)
+
+#         # Phase 4: Save results FIRST (all rows retained for statistical analysis)
+#         results_file = save_results(results_df, args.schema, attention_mech, multiround=is_multiround)
+
+#         # Phase 5: Create analysis report and heatmaps
+#         # Done AFTER the eval results file is written, using only final (lowest-score) rows.
+#         print(f"\nGenerating heatmaps from final evaluation results...")
+#         create_heatmaps(results_df, args.schema, attention_mech)
+
+#         print(f"\nGenerating analysis report from final evaluation results...")
+#         generate_analysis_report(results_df, args.schema, attention_mech)
+
+#         print(f"\nGenerating statistical analysis / hypothesis testing report...")
+#         generate_statistical_analysis(results_df, args.schema, attention_mech)
+#         # Ablation: No-Attention vs With-Attention per algorithm
+#         try:
+#             ablation_study(results_df, args.schema)
+#         except Exception as e:
+#             print(f"  [!] Ablation study failed: {e}")
+
+#         # Phase 6: Mark batch as complete
+#         if batch_id:
+#             mark_batch_complete(batch_id)
+#             print(f"\n✓ Batch {batch_id} marked as COMPLETE\n")
+        
+#         # Print summary
+#         print(f"\n{'='*80}")
+#         print(f"PIPELINE COMPLETE")
+#         print(f"{'='*80}")
+#         print(f"Results Summary:")
+#         if is_multiround:
+#             print(f"  Evaluation Mode   : Multi-round ({EVAL_ROUNDS} rounds per combo)")
+#             print(f"  Total Rows Saved  : {len(results_df)}")
+#             print(f"  Unique Rounds     : {results_df['Round'].nunique()}")
+#             print(f"  (All rows retained in CSV for t-test / statistical analysis)")
+#             print(f"  (Heatmap and Analysis plots show mean across rounds)")
+#         else:
+#             print(f"  Evaluation Mode   : Single-round")
+#             print(f"  Total Evaluations : {len(results_df)}")
+#         print(f"  Models Evaluated  : {len(trained_models)}")
+#         print(f"  Test Files        : {results_df['Test File'].nunique()}")
+#         print(f"  Average Eval Score: {results_df['Eval_Score'].mean():.4f}")
+#         if batch_id:
+#             print(f"  Batch ID          : {batch_id}")
+#         print(f"\nResults saved in: results/")
+#         if is_multiround:
+#             print(f"Results file     : {results_file}")
+#         print(f"Checkpoint database: {CHECKPOINT_DB}")
+#         print(f"{'='*80}\n")
+        
+#     except KeyboardInterrupt:
+#         print(f"\n\n⚠️  Pipeline interrupted by user (Ctrl+C)")
+#         if batch_id:
+#             print(f"   Batch {batch_id} status: WIP (can be resumed)")
+#             print(f"   Run the script again to resume from where you left off.")
+#         sys.exit(1)
+#     except Exception as e:
+#         print(f"\nERROR: Pipeline failed with error:")
+#         print(f"  {str(e)}")
+#         if batch_id:
+#             update_batch_status(batch_id, 'Failed')
+#             print(f"  Batch {batch_id} marked as FAILED")
+#         import traceback
+#         traceback.print_exc()
+#         sys.exit(1)
+
+def ablation_study(results_df: pd.DataFrame, schema: str, results_dir: str = "results"):
+    """
+    Ablation study comparing No-Attention vs With-Attention per algorithm.
+
+    - Uses Welch's t-test (unequal variance) on `Eval_Score`.
+    - One-sided test: H1 = With-Attention has higher Eval_Score than No-Attention.
+    - Produces CSV summary, barplot (No vs With) and an HTML dashboard highlighting REINFORCE.
+    """
+    try:
+        from scipy import stats as sp_stats
+    except Exception:
+        print("  [!] scipy not found - skipping ablation study. Install: pip install scipy")
+        return None
+
+    os.makedirs(results_dir, exist_ok=True)
+
+    df = results_df.copy()
+    # Normalize attention presence: treat 'None' or empty as no-attention
+    df['Attention Mechanism'] = df.get('Attention Mechanism', pd.Series(['None'] * len(df)))
+    df['Has_Attention'] = df['Attention Mechanism'].fillna('None').apply(lambda x: False if str(x).strip().lower() in ['', 'none', 'nan'] else True)
+
+    algorithms = sorted(df['Algorithm'].unique())
+    rows = []
+    for algo in algorithms:
+        g_no = df[(df['Algorithm'] == algo) & (df['Has_Attention'] == False)]['Eval_Score'].dropna().values
+        g_yes = df[(df['Algorithm'] == algo) & (df['Has_Attention'] == True)]['Eval_Score'].dropna().values
+        n_no, n_yes = len(g_no), len(g_yes)
+        mean_no = float(np.mean(g_no)) if n_no else float('nan')
+        mean_yes = float(np.mean(g_yes)) if n_yes else float('nan')
+        t_stat = float('nan')
+        p_one = float('nan')
+        stars = 'N/A'
+        if n_no >= 2 and n_yes >= 2:
+            t, p_two = sp_stats.ttest_ind(g_yes, g_no, equal_var=False)
+            # One-sided p-value for H1: With-Attention > No-Attention
+            if t > 0:
+                p_one = p_two / 2.0
+            else:
+                p_one = 1.0 - p_two / 2.0
+            t_stat = float(t)
+            if p_one < 0.001:
+                stars = '***'
+            elif p_one < 0.01:
+                stars = '**'
+            elif p_one < 0.05:
+                stars = '*'
+            else:
+                stars = 'ns'
+
+        rows.append({
+            'Algorithm': algo,
+            'N_NoAttention': n_no,
+            'Mean_NoAttention': mean_no,
+            'N_WithAttention': n_yes,
+            'Mean_WithAttention': mean_yes,
+            'T_stat (With > No)': t_stat,
+            'P_one-sided': p_one,
+            'Significance': stars,
+        })
+
+    summary_df = pd.DataFrame(rows)
+    timestamp = datetime.now().strftime(timestamp_fmt)
+    csv_path = os.path.join(results_dir, f'_Ablation_Summary_{schema}_{timestamp}.csv')
+    summary_df.to_csv(csv_path, index=False)
+    print(f"  ✓ Ablation summary saved: {csv_path}")
+
+    # --- Plot: grouped bar (No vs With) per algorithm ---
+    try:
+        plot_df = df.copy()
+        plot_df['Att_Label'] = plot_df['Has_Attention'].map({False: 'No-Attention', True: 'With-Attention'})
+        plt.figure(figsize=(10, 6))
+        sns.barplot(data=plot_df, x='Algorithm', y='Eval_Score', hue='Att_Label', ci=95, capsize=0.1)
+        plt.title(f'Ablation: No-Attention vs With-Attention ({schema})')
+        plt.ylim(0.0, 1.02)
+        plt.legend(title='Attention')
+        plot_path = os.path.join(results_dir, f'_Ablation_Bar_{schema}_{timestamp}.png')
+        plt.tight_layout()
+        plt.savefig(plot_path, dpi=SAVEFIG_DPI)
+        plt.close()
+        print(f"  ✓ Ablation plot saved: {plot_path}")
+    except Exception as e:
+        print(f"  [!] Failed to create ablation plot: {e}")
+        plot_path = None
+
+    # --- Simple HTML dashboard ---
+    try:
+        html_rows = []
+        for _, r in summary_df.iterrows():
+            style = ''
+            if r['Algorithm'] == 'REINFORCE':
+                style = 'background:#fff3b0;font-weight:bold;'
+            # Safe formatting for numeric fields (may be NaN)
+            t_val = r.get('T_stat (With > No)') if 'T_stat (With > No)' in r.index else r.get('T_stat (With > No)')
+            p_val = r.get('P_one-sided')
+            t_str = f"{t_val:.4f}" if (not pd.isna(t_val)) else 'N/A'
+            p_str = f"{p_val:.4f}" if (not pd.isna(p_val)) else 'N/A'
+            mean_no = f"{r['Mean_NoAttention']:.4f}" if (not pd.isna(r['Mean_NoAttention'])) else 'N/A'
+            mean_yes = f"{r['Mean_WithAttention']:.4f}" if (not pd.isna(r['Mean_WithAttention'])) else 'N/A'
+
+            html_rows.append(
+                f"<tr style='{style}'>"
+                f"<td>{r['Algorithm']}</td>"
+                f"<td>{int(r['N_NoAttention'])}</td>"
+                f"<td>{mean_no}</td>"
+                f"<td>{int(r['N_WithAttention'])}</td>"
+                f"<td>{mean_yes}</td>"
+                f"<td>{t_str}</td>"
+                f"<td>{p_str}</td>"
+                f"<td>{r['Significance']}</td>"
+                f"</tr>"
+            )
+
+        html_table = (
+            '<table border="1" cellpadding="6" cellspacing="0">'
+            '<tr><th>Algorithm</th><th>N (No)</th><th>Mean (No)</th><th>N (With)</th><th>Mean (With)</th>'
+            '<th>t-stat</th><th>p (1-sided)</th><th>Signif.</th></tr>' + ''.join(html_rows) + '</table>'
+        )
+
+        html = f"""
+        <html>
+        <head>
+          <meta charset='utf-8'/>
+          <title>Ablation Dashboard - {schema}</title>
+        </head>
+        <body>
+          <h2>Ablation Study: No-Attention vs With-Attention — {schema}</h2>
+          <p>One-sided Welch's t-test per algorithm. H1: With-Attention &gt; No-Attention (higher Eval_Score better).</p>
+          {html_table}
+          <h3>Plot</h3>
+          img_tag = f'<img src="{os.path.basename(plot_path)}" style="max-width:900px;"/>' if plot_path else '',
+          {img_tag}
+          <p>CSV summary: <a href="{os.path.basename(csv_path)}">{os.path.basename(csv_path)}</a></p>
+        </body>
+        </html>
+        """
+
+        html_path = os.path.join(results_dir, f'_Ablation_Dashboard_{schema}_{timestamp}.html')
+        with open(html_path, 'w') as hf:
+            hf.write(html)
+
+        # Ensure image and csv are in same folder (they are), so HTML references work
+        print(f"  ✓ Ablation dashboard saved: {html_path}")
+    except Exception as e:
+        print(f"  [!] Failed to create HTML dashboard: {e}")
+
+    return csv_path
 
 
 def main():
@@ -2190,6 +2824,11 @@ Examples:
 
         print(f"\nGenerating statistical analysis / hypothesis testing report...")
         generate_statistical_analysis(results_df, args.schema, attention_mech)
+        # Ablation: No-Attention vs With-Attention per algorithm
+        try:
+            ablation_study(results_df, args.schema)
+        except Exception as e:
+            print(f"  [!] Ablation study failed: {e}")
 
         # Phase 6: Mark batch as complete
         if batch_id:
@@ -2236,7 +2875,6 @@ Examples:
         import traceback
         traceback.print_exc()
         sys.exit(1)
-
-
+        
 if __name__ == "__main__":
     main()

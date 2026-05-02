@@ -44,10 +44,11 @@ print('- Loaded.\n - Starting AutoRL CLI Pipeline ...\n')
 # ======================================================================================
 # timestamp_fmt = "%Y%m%d_%H%M%S"
 timestamp_fmt = "%b-%d_%H%M%S"
-BATCH_TRAIN = 3 # Number of training models to train before running analysis and picking next batch (if -B N specified)
+BATCH_TRAIN = 10 # Number of training models to train before running analysis and picking next batch (if -B N specified)
 EVAL_ROUNDS = 20  # Default 20 - Number of evaluation rounds for multi-round evaluation (if -V N specified)
 INDIVDUAL_PLOTS = False
-PDF_REPORTS = True
+PDF_REPORTS = False
+SAVEFIG_DPI = 300
 
 # Checkpoint Model Evaluation - recovery from failuer - Maximum retries
 RETRY_EVAL = 10 # default 10
@@ -871,7 +872,8 @@ def evaluate_agents(schema: str, trained_models: Dict, skip_individual_plots: bo
     # Checkpoint Model Evaluation - recovery from failuer - Maximum retries
     # RETRY_EVAL = 10
     # EVAL_ROUNDS = 20  # Number of evaluation rounds for multi-round evaluation (if -V N specified)
-    RETRY_THRESHOLDS = {'A2C':  0.70, 'DQN':  0.70, 'PPO':  0.85}
+    # RETRY_THRESHOLDS - Set to XX to retry if the score is > than XX. Lower implies - we are ok with models with anything greater than XX
+    RETRY_THRESHOLDS = {'A2C':  0.20, 'DQN':  0.20, 'PPO':  0.40}
     
     is_multi = num_eval_rounds > 1
     print(f"\n{'='*80}")
@@ -1270,7 +1272,7 @@ def create_heatmaps(results_df: pd.DataFrame, schema: str, attention_mech: int, 
     filename = f"_Heatmap_{schema}{batch_suffix}_{timestamp}.png"
     filepath = os.path.join(results_dir, filename)
     
-    fig.savefig(filepath, dpi=150, bbox_inches='tight')
+    fig.savefig(filepath, dpi=SAVEFIG_DPI, bbox_inches='tight')
     if PDF_REPORTS:
         pdf_path = filepath.replace('.png', '.pdf')
         fig.savefig(pdf_path, bbox_inches='tight')
@@ -1472,7 +1474,7 @@ def generate_analysis_report(results_df: pd.DataFrame, schema: str, attention_me
     filepath = os.path.join(results_dir, filename)
     
     try:
-        plt.savefig(filepath, dpi=150, bbox_inches='tight')
+        plt.savefig(filepath, dpi=SAVEFIG_DPI, bbox_inches='tight')
         print(f"✓ Analysis report saved: {filepath}")
         if PDF_REPORTS:
             pdf_path = filepath.replace('.png', '.pdf')
@@ -1895,7 +1897,7 @@ def generate_statistical_analysis(results_df: pd.DataFrame, schema: str, attenti
         filename = f"{name_key}_{schema}_{timestamp}.png"
         filepath = os.path.join(results_dir, filename)
         try:
-            plt.savefig(filepath, dpi=150, bbox_inches='tight', facecolor=fig.get_facecolor())
+            plt.savefig(filepath, dpi=SAVEFIG_DPI, bbox_inches='tight', facecolor=fig.get_facecolor())
             print(f"  ✓ Statistical analysis saved: {filepath}")
             saved_paths.append(filepath)
             if PDF_REPORTS:

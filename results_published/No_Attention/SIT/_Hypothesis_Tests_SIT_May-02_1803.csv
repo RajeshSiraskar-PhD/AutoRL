@@ -1,0 +1,49 @@
+Panel,Competitor,Metric,T-Statistic,P-Value (1-tail),Significance,Sig (α=0.05),REINFORCE wins?,REINFORCE Sample Size,Others Sample Size
+A. All Attn - With Self-eval,A2C,Eval Score,+15.8935,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,A2C,Tool Usage %,+15.9279,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,A2C,Lambda,+14.3975,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,A2C,Violations,+8.5865,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,DQN,Eval Score,+13.6177,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,DQN,Tool Usage %,+13.1442,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,DQN,Lambda,+12.0111,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,DQN,Violations,+7.9116,0.0000,***,YES,Yes,196,196
+A. All Attn - With Self-eval,PPO,Eval Score,-4.2426,1.0000,ns,no,—,196,196
+A. All Attn - With Self-eval,PPO,Tool Usage %,-4.4072,1.0000,ns,no,—,196,196
+A. All Attn - With Self-eval,PPO,Lambda,-4.2807,1.0000,ns,no,—,196,196
+A. All Attn - With Self-eval,PPO,Violations,-3.3080,0.9995,ns,no,—,196,196
+B. Best Attn (None) - With Self-eval,A2C,Eval Score,+15.8935,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,A2C,Tool Usage %,+15.9279,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,A2C,Lambda,+14.3975,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,A2C,Violations,+8.5865,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,DQN,Eval Score,+13.6177,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,DQN,Tool Usage %,+13.1442,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,DQN,Lambda,+12.0111,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,DQN,Violations,+7.9116,0.0000,***,YES,Yes,196,196
+B. Best Attn (None) - With Self-eval,PPO,Eval Score,-4.2426,1.0000,ns,no,—,196,196
+B. Best Attn (None) - With Self-eval,PPO,Tool Usage %,-4.4072,1.0000,ns,no,—,196,196
+B. Best Attn (None) - With Self-eval,PPO,Lambda,-4.2807,1.0000,ns,no,—,196,196
+B. Best Attn (None) - With Self-eval,PPO,Violations,-3.3080,0.9995,ns,no,—,196,196
+C. All Attn - Unseen Only,A2C,Eval Score,+15.2958,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,A2C,Tool Usage %,+15.3315,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,A2C,Lambda,+13.7634,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,A2C,Violations,+8.0346,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,DQN,Eval Score,+13.2068,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,DQN,Tool Usage %,+12.7140,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,DQN,Lambda,+11.5420,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,DQN,Violations,+7.4699,0.0000,***,YES,Yes,182,182
+C. All Attn - Unseen Only,PPO,Eval Score,-4.0476,1.0000,ns,no,—,182,182
+C. All Attn - Unseen Only,PPO,Tool Usage %,-4.2031,1.0000,ns,no,—,182,182
+C. All Attn - Unseen Only,PPO,Lambda,-4.2232,1.0000,ns,no,—,182,182
+C. All Attn - Unseen Only,PPO,Violations,-3.5349,0.9998,ns,no,—,182,182
+D. Best Attn (None) - Unseen Only,A2C,Eval Score,+15.2958,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,A2C,Tool Usage %,+15.3315,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,A2C,Lambda,+13.7634,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,A2C,Violations,+8.0346,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,DQN,Eval Score,+13.2068,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,DQN,Tool Usage %,+12.7140,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,DQN,Lambda,+11.5420,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,DQN,Violations,+7.4699,0.0000,***,YES,Yes,182,182
+D. Best Attn (None) - Unseen Only,PPO,Eval Score,-4.0476,1.0000,ns,no,—,182,182
+D. Best Attn (None) - Unseen Only,PPO,Tool Usage %,-4.2031,1.0000,ns,no,—,182,182
+D. Best Attn (None) - Unseen Only,PPO,Lambda,-4.2232,1.0000,ns,no,—,182,182
+D. Best Attn (None) - Unseen Only,PPO,Violations,-3.5349,0.9998,ns,no,—,182,182
