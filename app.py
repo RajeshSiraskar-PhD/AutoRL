@@ -46,6 +46,11 @@ st.markdown("""
         color: #32a6a8 !important;
     }
     
+    /* Metrics */
+    div[data-testid="stMetricValue"] {
+        color: #F5E0B5 !important;
+    }
+    
     /* Warnings and Errors - make text white */
     .stAlert, .stWarning, .stError, .stInfo {
         color: #e0e0e0 !important;
@@ -573,6 +578,18 @@ with col1:
             value=True,
             help="Transformer-style self-attention with layer normalization"
         )
+
+        attention_self_tam = st.checkbox(
+            "Self-Attention TAM",
+            value=True,
+            help="Self-attention over a 10% temporal window of the episode"
+        )
+
+        attention_multihead_tam = st.checkbox(
+            "Multi-Head TAM",
+            value=True,
+            help="Multi-head attention over a 10% temporal window of the episode"
+        )
         
         attention_hybrid = st.checkbox(
             "Hybrid (Temporal + Multi-Head)",
@@ -593,12 +610,16 @@ with col1:
             'Temporal': 'Temporal',
             'MultiHead': 'MultiHead',
             'SelfAttn': 'SelfAttn',
+            'SelfTAM': 'Self_TAM',
+            'MultiHeadTAM': 'MultiHead_TAM',
             'Hybrid': 'Hybrid'
         }
         st.session_state.attention_options = {
             'Temporal': attention_temporal,
             'MultiHead': attention_multihead,
             'SelfAttn': attention_selfattn,
+            'SelfTAM': attention_self_tam,
+            'MultiHeadTAM': attention_multihead_tam,
             'Hybrid': attention_hybrid,
             'NadarayaWatson': attention_nadaraya
         }
@@ -660,8 +681,18 @@ with col1:
         # st.markdown("---")
         st.subheader("Evaluate Model")
         
+        # Get list of folders in the current directory
+        base_dir = "."
+        folder_list = [d for d in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, d)) and not d.startswith('.')]
+        
+        # Determine the initial index for the selectbox - default to "models" if present 
+        default_index = folder_list.index("models") if "models" in folder_list else 0
+
+        # Add a dropdown to select the models folder path
+        models_dir = st.selectbox("Select Models Folder", folder_list, index=default_index)
+
         # Get available models
-        available_models = rl_pdm.get_available_models()
+        available_models = rl_pdm.get_available_models(models_dir)
         
         if available_models:
             selected_model = st.selectbox("Select Model", available_models)
@@ -678,7 +709,7 @@ with col1:
                     
                     try:
                         # Run adjusted evaluation
-                        model_path = os.path.join("models", selected_model)
+                        model_path = os.path.join(models_dir, selected_model)
                         wear_threshold_val = st.session_state.get('wear_threshold', 285)
                         eval_results = rl_pdm.evaluate_trained_model(model_path, test_file_path, wear_threshold=wear_threshold_val, seed=42)
                         

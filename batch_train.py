@@ -2,11 +2,11 @@
 # AutoRL: Batch trainging version
 # Author: Rajesh Siraskar
 # ---------------------------------------------------------------------------------------
-# V.1.0: 11-Mar-2026:
+# V.2.0: 04-Jul-20026 -- New temporal versions of attentions for self and multi heads
 # ---------------------------------------------------------------------------------------
 
 print('\n--------------------------------------------------------------------------')
-print('AutoRL - Batch Training version')
+print('AutoRL - Batch Training version | 08-Jul-2026 - Temporal Attentions')
 print('--------------------------------------------------------------------------\n')
 
 print(' - Loading libraries ...')
@@ -44,14 +44,14 @@ print('- Loaded.\n - Starting AutoRL CLI Pipeline ...\n')
 # ======================================================================================
 # timestamp_fmt = "%Y%m%d_%H%M%S"
 timestamp_fmt = "%b-%d_%H%M%S"
-BATCH_TRAIN = 10 # Number of training models to train before running analysis and picking next batch (if -B N specified)
-EVAL_ROUNDS = 20  # Default 20 - Number of evaluation rounds for multi-round evaluation (if -V N specified)
+BATCH_TRAIN = 1 # Default 10 -- Number of training models to train before running analysis and picking next batch (if -B N specified)
+EVAL_ROUNDS = 1  # Default 20 -- Number of evaluation rounds for multi-round evaluation (if -V N specified)
 INDIVDUAL_PLOTS = False
 PDF_REPORTS = False
 SAVEFIG_DPI = 300
 
-# Checkpoint Model Evaluation - recovery from failuer - Maximum retries
-RETRY_EVAL = 10 # default 10
+# Checkpoint Model Evaluation - recovery from failure - Maximum retries
+RETRY_EVAL = 4 # Default 10
 CHECKPOINT_DB = "checkpoint.db"
 
 def init_checkpoint_db():
@@ -379,7 +379,17 @@ def get_schema_files(schema: str, data_dir: str = "data") -> List[str]:
         
     # Exclude test files and tiny files
     files = [f for f in files if not f.endswith(('_TEST.csv', '_tiny.csv', 'temp_sensor_data.csv'))]
-    files.sort()
+
+    # Natural sort by numeric suffix so SIT_7..SIT_20 are ordered numerically
+    # (instead of lexicographically where SIT_10 appears before SIT_7).
+    def _schema_file_sort_key(path: str):
+        stem = Path(path).stem
+        match = re.search(r'_(\d+)$', stem)
+        if match:
+            return (0, int(match.group(1)), stem)
+        return (1, stem)
+
+    files.sort(key=_schema_file_sort_key)
     return files
 
 
@@ -429,13 +439,15 @@ def train_agents(schema: str, algos: List[str], episodes: int, attention_mech: i
         'NW': 'NW',           # NadarayaWatson
         'TP': 'Temporal',     # Temporal
         'MH': 'MultiHead',    # MultiHead
-        'SA': 'SelfAttn'      # SelfAttn
+        'SA': 'SelfAttn',     # SelfAttn
+        'ST': 'Self_TAM',     # Self TAM
+        'MT': 'MultiHead_TAM' # Multi-Head TAM
     }
 
     # Use caller-supplied attention_types if provided; otherwise derive from attention_mech flag
     if attention_types is None:
         if attention_mech == 1:
-            attention_types = ['NW', 'TP', 'MH', 'SA']
+            attention_types = ['NW', 'TP', 'MH', 'SA', 'ST', 'MT']
         else:
             attention_types = [None]
 
@@ -547,7 +559,13 @@ def train_agents(schema: str, algos: List[str], episodes: int, attention_mech: i
 
         # Run analysis and save main analysis files (skip individual plots)
         if batch_trained_models:
-            results_df = evaluate_agents(schema, batch_trained_models, skip_individual_plots=True, num_eval_rounds=EVAL_ROUNDS)
+            results_df = evaluate_agents(
+                schema,
+                batch_trained_models,
+                skip_individual_plots=True,
+                num_eval_rounds=EVAL_ROUNDS,
+                include_self_eval=False
+            )
             save_results(results_df, schema, attention_mech, multiround=(EVAL_ROUNDS > 1), batch_idx=batch_idx)
             create_heatmaps(results_df, schema, attention_mech, batch_idx=batch_idx, batch_files=batch_files)
             generate_analysis_report(results_df, schema, attention_mech, batch_idx=batch_idx, batch_files=batch_files)
@@ -587,6 +605,8 @@ def discover_trained_models(schema: str, models_dir: str = "models") -> Dict:
         'TP': 'TP', 'Temporal': 'TP', 
         'MH': 'MH', 'MultiHead': 'MH',
         'SA': 'SA', 'SelfAttn': 'SA',
+        'ST': 'ST', 'Self_TAM': 'ST', 'SelfTAM': 'ST', 'Self-TAM': 'ST', 'Self TAM': 'ST',
+        'MT': 'MT', 'MultiHead_TAM': 'MT', 'MultiHeadTAM': 'MT', 'Multi-Head_TAM': 'MT', 'Multi-Head TAM': 'MT',
         'HY': 'HY', 'Hybrid': 'HY'
     }
 
@@ -645,6 +665,8 @@ def discover_trained_models(schema: str, models_dir: str = "models") -> Dict:
                         if "_NW" in filename: att_short = "NW"
                         elif "_DL" in filename: att_short = "DL"
                         elif "_TP" in filename: att_short = "TP"
+                        elif "_ST" in filename: att_short = "ST"
+                        elif "_MT" in filename: att_short = "MT"
                         elif "_MH" in filename: att_short = "MH"
                         elif "_SA" in filename: att_short = "SA"
                         elif "_HY" in filename: att_short = "HY"
@@ -849,7 +871,7 @@ def _build_eval_row(algo, att_short, att_full_name, lr, gm, model_filename,
 
 
 def evaluate_agents(schema: str, trained_models: Dict, skip_individual_plots: bool = False,
-                    num_eval_rounds: int = 1) -> pd.DataFrame:
+                    num_eval_rounds: int = 1, include_self_eval: bool = True) -> pd.DataFrame:
     """
     Evaluate all trained models on all data files of the schema.
 
@@ -862,7 +884,8 @@ def evaluate_agents(schema: str, trained_models: Dict, skip_individual_plots: bo
         trained_models: Dict mapping (algo, training_file, attention_type, lr, gamma) -> model_path
         skip_individual_plots: If True, skip per-model evaluation plots
         num_eval_rounds: Number of evaluation repetitions per (model × test_file) combo.
-                         Use 1 for single-round (default); EVAL_ROUNDS for multi-round.
+                 Use 1 for single-round (default); EVAL_ROUNDS for multi-round.
+        include_self_eval: If False, skip rows where training file == test file.
 
     Returns:
         DataFrame with num_eval_rounds rows per (model × test_file) combination.
@@ -890,6 +913,8 @@ def evaluate_agents(schema: str, trained_models: Dict, skip_individual_plots: bo
         'NW': 'Nadaraya-Watson',
         'SA': 'Self-Attention',
         'TP': 'Temporal',
+        'ST': 'Self-TAM',
+        'MT': 'Multi-Head TAM',
     }
 
     # Get test files
@@ -918,6 +943,9 @@ def evaluate_agents(schema: str, trained_models: Dict, skip_individual_plots: bo
         for test_file in test_files:
             test_filename = Path(test_file).stem
             self_eval     = 'Y' if train_filename == test_filename else 'N'
+
+            if not include_self_eval and self_eval == 'Y':
+                continue
 
             # ── Inner loop: one row per round ──────────────────────────────────
             for round_i in range(1, num_eval_rounds + 1):
@@ -1112,6 +1140,10 @@ def create_heatmaps(results_df: pd.DataFrame, schema: str, attention_mech: int, 
         batch_files: List of training file paths used in this batch (for subtitle)
     """
     os.makedirs(results_dir, exist_ok=True)
+
+    if results_df is None or results_df.empty or 'Eval_Score' not in results_df.columns:
+        print("[!] Skipping heatmap creation: no evaluation rows with Eval_Score were produced.")
+        return None
     
     # Pivot for heatmap: rows = ALL model files (all agents), cols = test files
     # Use mean so multi-round results are averaged across rounds for the plot.
@@ -1139,10 +1171,20 @@ def create_heatmaps(results_df: pd.DataFrame, schema: str, attention_mech: int, 
             'self-attention':      'SA',
             'selfattention':       'SA',
             'selfattn':            'SA',
+            'self_tam':            'ST',
+            'self-tam':            'ST',
+            'selftam':             'ST',
+            'self_tam_extractor':  'ST',
+            'multihead_tam':       'MT',
+            'multi-head_tam':      'MT',
+            'multiheadtam':        'MT',
+            'multi_head_tam':      'MT',
             'temporal':            'TP',
             'tp':                  'TP',
             'sa':                  'SA',
             'mh':                  'MH',
+            'st':                  'ST',
+            'mt':                  'MT',
         }
 
         att_display_name_map = {
@@ -1150,6 +1192,8 @@ def create_heatmaps(results_df: pd.DataFrame, schema: str, attention_mech: int, 
             'NW': 'Nadaraya-Watson',
             'SA': 'Self-Attention',
             'TP': 'Temporal',
+            'ST': 'Self-TAM',
+            'MT': 'Multi-Head TAM',
         }
 
         def normalize_att_code(att_value) -> str:
@@ -1158,7 +1202,7 @@ def create_heatmaps(results_df: pd.DataFrame, schema: str, attention_mech: int, 
                 return ''
             raw = str(att_value).strip()
 
-            # If metadata already contains a short code (MH/NW/SA/TP), accept it.
+            # If metadata already contains a short code (MH/NW/SA/TP/ST/MT), accept it.
             upper = raw.upper()
             if upper in att_display_name_map:
                 return upper
@@ -1346,7 +1390,7 @@ def generate_analysis_report(results_df: pd.DataFrame, schema: str, attention_me
 
     # Canonical ordering for all plots
     ALGO_ORDER = ['A2C', 'DQN', 'PPO', 'REINFORCE']
-    ATTN_ORDER = ['None', 'Nadaraya-Watson', 'Temporal', 'Self-Attention', 'Multi-Head']
+    ATTN_ORDER = ['None', 'Nadaraya-Watson', 'Temporal', 'Self-Attention', 'Multi-Head', 'Self-TAM', 'Multi-Head TAM']
 
     # --- Panel A: Overall Performance (Heatmap) ---
     ax = axs[0]
@@ -1953,8 +1997,10 @@ Examples:
         '-AM', '--attention-mechanism',
         type=str,
         default='0',
-        choices=['0', '1', 'NW', 'TP', 'MH', 'SA'],
-        help="Attention mechanism: 0=off, 1=all four types (NW/TP/MH/SA), or specify one type (default: 0)"
+        help=(
+            "Attention mechanism: 0=off, 1=all default types (NW/TP/ST/MT), "
+            "or a comma-separated list such as ST,MT or NW,TP (default: 0)"
+        )
     )
     
     parser.add_argument(
@@ -2001,18 +2047,26 @@ Examples:
     algos = [algo.strip().upper() for algo in args.algos.split(',')]
     
     # Parse attention mechanism value
-    VALID_AM_TYPES = ['NW', 'TP', 'MH', 'SA']
-    am_value = args.attention_mechanism
+    SUPPORTED_AM_TYPES = ['NW', 'TP', 'MH', 'SA', 'ST', 'MT']
+    DEFAULT_AM_TYPES = ['NW', 'TP', 'ST', 'MT']
+    am_value = args.attention_mechanism.strip()
     if am_value == '0':
         attention_mech = 0
         attention_types = [None]
     elif am_value == '1':
         attention_mech = 1
-        attention_types = VALID_AM_TYPES
+        attention_types = DEFAULT_AM_TYPES
     else:
-        # Specific type e.g. 'MH', 'NW', 'TP', 'SA'
+        parsed_attention_types = [item.strip().upper() for item in am_value.split(',') if item.strip()]
+        invalid_types = [item for item in parsed_attention_types if item not in SUPPORTED_AM_TYPES]
+        if invalid_types:
+            print(
+                f"ERROR: Invalid attention type(s): {', '.join(invalid_types)}. "
+                f"Valid types are: {', '.join(SUPPORTED_AM_TYPES)}"
+            )
+            sys.exit(1)
         attention_mech = 1
-        attention_types = [am_value.upper()]
+        attention_types = parsed_attention_types
     
     # Validate algorithms
     valid_algos = ['PPO', 'A2C', 'DQN', 'REINFORCE']
@@ -2054,9 +2108,9 @@ Examples:
     if am_value == '0':
         am_display = 'OFF'
     elif am_value == '1':
-        am_display = 'ALL (NW, TP, MH, SA)'
+        am_display = 'ALL DEFAULTS (NW, TP, ST, MT)'
     else:
-        am_display = f'Single type: {am_value.upper()}'
+        am_display = f'Custom list: {", ".join(attention_types)}'
     print(f"  Attention Mechanism: {am_display}")
     
     # Calculate total training runs
@@ -2081,41 +2135,50 @@ Examples:
         if not args.discover and args.eval_only is None:
             incomplete_batch = get_incomplete_batch()
             if incomplete_batch:
-                print(f"\n{'='*80}")
-                print(f"⚠️  INCOMPLETE BATCH DETECTED")
-                print(f"{'='*80}")
-                print(f"  Batch ID: {incomplete_batch['batch_id']}")
-                print(f"  Schema: {incomplete_batch['schema']}")
-                print(f"  Algorithms: {incomplete_batch['algorithms']}")
-                print(f"  Episodes: {incomplete_batch['episodes']}")
-                print(f"  Status: {incomplete_batch['status']}")
-                print(f"  Created: {incomplete_batch['created_at']}")
-                print(f"{'='*80}\n")
-                
-                # Prompt user to resume
-                try:
-                    response = input("Resume this incomplete batch? (Y/n): ").strip().lower()
-                    if response in ['', 'y', 'yes']:
-                        batch_id = incomplete_batch['batch_id']
-                        resume_mode = True
-                        
-                        # Load configuration from incomplete batch
-                        args.schema = incomplete_batch['schema']
-                        algos = incomplete_batch['algorithms'].split(',')
-                        args.episodes = incomplete_batch['episodes']
-                        learning_rates = [float(x) for x in incomplete_batch['learning_rates'].split(',')]
-                        gammas = [float(x) for x in incomplete_batch['gammas'].split(',')]
-                        attention_mech = incomplete_batch['attention_mech']
-                        # Resume: pending tasks already have attention_type in DB; pass all types
-                        # for context but resume_mode will rebuild queue from DB anyway
-                        attention_types = VALID_AM_TYPES if attention_mech == 1 else [None]
-                        
-                        print(f"\n✓ Resuming batch: {batch_id}\n")
-                        update_batch_status(batch_id, 'WIP')
-                    else:
-                        print(f"\n✓ Starting new batch (incomplete batch will remain in database)\n")
-                except (EOFError, KeyboardInterrupt):
-                    print(f"\n\n✓ Starting new batch\n")
+                # If the user passed an explicit custom attention list, honor it by
+                # starting a fresh batch instead of resuming an older queued run.
+                if am_value not in ('0', '1'):
+                    print(f"\n{'='*80}")
+                    print(f"⚠️  INCOMPLETE BATCH DETECTED, BUT CUSTOM -AM REQUESTED")
+                    print(f"{'='*80}")
+                    print(f"  Skipping resume so current CLI attention list is preserved: {am_value}")
+                    print(f"  Starting a fresh batch instead of reusing stale queued tasks.\n")
+                else:
+                    print(f"\n{'='*80}")
+                    print(f"⚠️  INCOMPLETE BATCH DETECTED")
+                    print(f"{'='*80}")
+                    print(f"  Batch ID: {incomplete_batch['batch_id']}")
+                    print(f"  Schema: {incomplete_batch['schema']}")
+                    print(f"  Algorithms: {incomplete_batch['algorithms']}")
+                    print(f"  Episodes: {incomplete_batch['episodes']}")
+                    print(f"  Status: {incomplete_batch['status']}")
+                    print(f"  Created: {incomplete_batch['created_at']}")
+                    print(f"{'='*80}\n")
+
+                    # Prompt user to resume
+                    try:
+                        response = input("Resume this incomplete batch? (Y/n): ").strip().lower()
+                        if response in ['', 'y', 'yes']:
+                            batch_id = incomplete_batch['batch_id']
+                            resume_mode = True
+
+                            # Load configuration from incomplete batch
+                            args.schema = incomplete_batch['schema']
+                            algos = incomplete_batch['algorithms'].split(',')
+                            args.episodes = incomplete_batch['episodes']
+                            learning_rates = [float(x) for x in incomplete_batch['learning_rates'].split(',')]
+                            gammas = [float(x) for x in incomplete_batch['gammas'].split(',')]
+                            attention_mech = incomplete_batch['attention_mech']
+                            # Resume: pending tasks already have attention_type in DB; pass all types
+                            # for context but resume_mode will rebuild queue from DB anyway
+                            attention_types = DEFAULT_AM_TYPES if attention_mech == 1 else [None]
+
+                            print(f"\n✓ Resuming batch: {batch_id}\n")
+                            update_batch_status(batch_id, 'WIP')
+                        else:
+                            print(f"\n✓ Starting new batch (incomplete batch will remain in database)\n")
+                    except (EOFError, KeyboardInterrupt):
+                        print(f"\n\n✓ Starting new batch\n")
         
         # Phase 0.6: Create new batch if not resuming
         if not resume_mode and not args.discover and args.eval_only is None:
@@ -2169,6 +2232,7 @@ Examples:
                 trained_models=trained_models,
                 skip_individual_plots=not INDIVDUAL_PLOTS,
                 num_eval_rounds=EVAL_ROUNDS,    # always use the global constant
+                include_self_eval=False,
             )
         # ── Single-round mode (N=0 or N=1) ───────────────────────────────────────
         else:
@@ -2177,6 +2241,7 @@ Examples:
                 trained_models=trained_models,
                 skip_individual_plots=not INDIVDUAL_PLOTS,
                 num_eval_rounds=1,
+                include_self_eval=False,
             )
 
         if results_df.empty:

@@ -24,6 +24,7 @@ from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from datetime import datetime
+from pathlib import Path
 
 
 # --- GLOBAL VARIABLES ---
@@ -61,7 +62,7 @@ date_time = now.strftime("%d-%m-%H-%M")
 # - Agent learns: Replacement at high wear (+60-0.5 = +59.5) beats continuing to violation
 # - Exploitation: Learns optimal replacement timing (>90% wear gets +60 bonus)
 
-R1 = 0.1       # Small positive for surviving step - encourages learning vs. inaction
+R1 = 1.0       # 0.1 Small positive for surviving step - encourages learning vs. inaction
 R2 = -100.0    # CATASTROPHIC penalty for violations - forces learning
 R3 = -0.5      # Replacement cost - makes replacement a deliberate choice
 R4 = 60.0      # Strong bonus for optimal replacement (increased from 50)
@@ -826,6 +827,114 @@ def calculate_steady_state_metrics(margins):
     
     return float(t_ss), float(sigma_ss)
 
+
+def _detect_schema_from_file(data_file):
+    """
+    Detect dataset schema from CSV columns.
+
+    Returns: 'IEEE', 'SIT', or 'UNKNOWN'
+    """
+    try:
+        data = pd.read_csv(data_file, nrows=1)
+        columns = data.columns
+        if 'force_x' in columns and 'acoustic_emission_rms' in columns:
+            return 'IEEE'
+        if 'Vib_Spindle' in columns and 'Sound_Spindle' in columns:
+            return 'SIT'
+    except Exception:
+        pass
+    return 'UNKNOWN'
+
+
+def _build_smoothed_series(values, smooth_window_pct):
+    """
+    Build a moving-average smoothed series.
+
+    smooth_window_pct is interpreted as percentage of the total series length.
+    """
+    if not values:
+        return []
+
+    series = pd.Series(values)
+    total_points = len(series)
+
+    # Smooth window as % of total episodes, with sensible bounds.
+    window = int(round(total_points * (smooth_window_pct / 100.0)))
+    window = max(1, min(window, total_points))
+
+    return series.rolling(window=window, min_periods=1).mean().tolist()
+
+
+def save_training_curve_plot(model_base_path, episode_rewards, algo_name, attention_type, schema, training_filename):
+    """
+    Save one final training curve (raw + smoothed) for convergence reporting.
+
+    Output:
+      - Always saves interactive HTML
+      - Attempts PNG if kaleido is available
+    """
+    if not episode_rewards:
+        print("Skipping training curve save: no episode rewards available.")
+        return
+
+    episodes = list(range(1, len(episode_rewards) + 1))
+    smoothed_rewards = _build_smoothed_series(episode_rewards, SMOOTH_WINDOW)
+
+    attention_label = attention_type if attention_type else "None"
+    title_text = f"RL Algo.: {algo_name} | Attention Mechanism: {attention_label}"
+    subtitle_text = f"Schema: {schema} | Training file: {training_filename}"
+
+    fig = go.Figure()
+
+    # Raw per-episode curve at 50% transparency.
+    fig.add_trace(
+        go.Scatter(
+            x=episodes,
+            y=episode_rewards,
+            mode='lines',
+            name='Reward (Raw)',
+            line=dict(color='rgba(70, 130, 180, 0.5)', width=1.5),
+        )
+    )
+
+    # Smoothed curve for trend visibility.
+    fig.add_trace(
+        go.Scatter(
+            x=episodes,
+            y=smoothed_rewards,
+            mode='lines',
+            name=f'Reward (Smoothed, {SMOOTH_WINDOW}% window)',
+            line=dict(color='#d62728', width=3),
+        )
+    )
+
+    fig.update_layout(
+        title={
+            'text': f"{title_text}<br><sup>{subtitle_text}</sup>",
+            'x': 0.5,
+            'xanchor': 'center'
+        },
+        xaxis_title='Episode',
+        yaxis_title='Episode Reward',
+        template='plotly_white',
+        legend=dict(x=0.01, y=0.99),
+        margin=dict(l=60, r=30, t=90, b=60),
+        width=1100,
+        height=600,
+    )
+
+    html_path = f"{model_base_path}_training_curve.html"
+    fig.write_html(html_path)
+    print(f"Training curve (HTML) saved to {html_path}")
+
+    # Optional static image export.
+    png_path = f"{model_base_path}_training_curve.png"
+    try:
+        fig.write_image(png_path)
+        print(f"Training curve (PNG) saved to {png_path}")
+    except Exception as e:
+        print(f"PNG export skipped (kaleido may be missing): {e}")
+
 def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_type=None, data_filename=None):
     """
     Trains a single agent and returns the result dictionary.
@@ -950,9 +1059,10 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
         if data_filename:
             training_filename = data_filename
         else:
-            from pathlib import Path
             file_path = data_file
             training_filename = Path(file_path).stem
+
+        training_schema = _detect_schema_from_file(data_file)
 
         ep_str = f"{EPISODES}"  # Episodes as 3-digit (e.g., 100, 200)
         lr_str = f"{lr:.0e}" if lr < 1 else f"{lr:.2f}".replace(".", "")  # Scientific notation for small LR
@@ -984,6 +1094,16 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
         os.makedirs("models", exist_ok=True)
         model.save(model_path)
         print(f"Model saved to {model_path}")
+
+        # Save a final convergence curve for this trained model.
+        save_training_curve_plot(
+            model_base_path=model_path,
+            episode_rewards=cb.episode_rewards,
+            algo_name=algo_name,
+            attention_type=attention_type,
+            schema=training_schema,
+            training_filename=training_filename,
+        )
         
         # Save metadata to JSON file alongside model
         metadata = {
@@ -1127,12 +1247,10 @@ def get_best_agents_for_comparison(training_results):
         'show_comparison': show_comparison
     }
 
-def get_available_models():
+def get_available_models(models_dir="models"):
     """
-    Returns a list of available model files in the /models folder.
-    Format: algo_LR_Gamma (e.g., A2C_001_99)
+    Returns a list of available model files in the specified folder (default: /models).
     """
-    models_dir = "models"
     if not os.path.exists(models_dir):
         return []
     
