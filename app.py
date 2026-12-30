@@ -367,24 +367,53 @@ def plot_evaluation_results(eval_results, model_name):
     IAR_lower = eval_results.get('IAR_lower', None)
     IAR_upper = eval_results.get('IAR_upper', None)
     if IAR_lower is not None and IAR_upper is not None:
-        # Add lower and upper bounds
+        # Add lower and upper bounds with clearer styling and in-plot labels
+        iar_color = "#8FD19E"  # pastel green
         fig.add_hline(
             y=IAR_lower,
-            line_dash="dash",
-            line_color="lightgreen",
-            opacity=0.5,
-            annotation_text="IAR Lower",
-            annotation_position="right",
+            line_dash="dot",
+            line_color=iar_color,
+            line_width=2,
+            opacity=0.95,
             secondary_y=False
         )
         fig.add_hline(
             y=IAR_upper,
-            line_dash="dash",
-            line_color="lightgreen",
-            opacity=0.5,
-            annotation_text="IAR Upper",
-            annotation_position="right",
+            line_dash="dot",
+            line_color=iar_color,
+            line_width=2,
+            opacity=0.95,
             secondary_y=False
+        )
+
+        # Put IAR labels slightly inside the right edge for readability
+        fig.add_annotation(
+            x=0.97,
+            y=IAR_upper,
+            xref="paper",
+            yref="y",
+            text="AR Upper",
+            showarrow=False,
+            xanchor="right",
+            yanchor="middle",
+            bgcolor="rgba(30,30,46,0.75)",
+            bordercolor=iar_color,
+            borderwidth=1,
+            font=dict(color=iar_color, size=11)
+        )
+        fig.add_annotation(
+            x=0.97,
+            y=IAR_lower,
+            xref="paper",
+            yref="y",
+            text="AR Lower",
+            showarrow=False,
+            xanchor="right",
+            yanchor="middle",
+            bgcolor="rgba(30,30,46,0.75)",
+            bordercolor=iar_color,
+            borderwidth=1,
+            font=dict(color=iar_color, size=11)
         )
     else:
         import warnings
@@ -502,7 +531,7 @@ def plot_evaluation_results(eval_results, model_name):
 
 # --- LAYOUT --- # $$$
 st.title(f'AutoRL: Auto-train Predictive Maintenance Agents') 
-st.markdown(' - V.1.7: AG ver of Eval | 14-Feb-2026')
+st.markdown(' - V.1.7 Agent evals | 14-Feb-2026')
 
 col1, col2 = st.columns([1.7, 8.3])
 
@@ -579,23 +608,23 @@ with col1:
             help="Transformer-style self-attention with layer normalization"
         )
 
-        attention_self_tam = st.checkbox(
-            "Self-Attention TAM",
-            value=True,
-            help="Self-attention over a 10% temporal window of the episode"
-        )
+        # attention_self_tam = st.checkbox(
+        #     "Self-Attention TAM",
+        #     value=True,
+        #     help="Self-attention over a 10% temporal window of the episode"
+        # )
 
-        attention_multihead_tam = st.checkbox(
-            "Multi-Head TAM",
-            value=True,
-            help="Multi-head attention over a 10% temporal window of the episode"
-        )
+        # attention_multihead_tam = st.checkbox(
+        #     "Multi-Head TAM",
+        #     value=True,
+        #     help="Multi-head attention over a 10% temporal window of the episode"
+        # )
         
-        attention_hybrid = st.checkbox(
-            "Hybrid (Temporal + Multi-Head)",
-            value=True,
-            help="Combines temporal encoding with multi-head attention for best performance"
-        )
+        # attention_hybrid = st.checkbox(
+        #     "Hybrid (Temporal + Multi-Head)",
+        #     value=True,
+        #     help="Combines temporal encoding with multi-head attention for best performance"
+        # )
         
         attention_nadaraya = st.checkbox(
             "Nadaraya-Watson",
@@ -618,9 +647,9 @@ with col1:
             'Temporal': attention_temporal,
             'MultiHead': attention_multihead,
             'SelfAttn': attention_selfattn,
-            'SelfTAM': attention_self_tam,
-            'MultiHeadTAM': attention_multihead_tam,
-            'Hybrid': attention_hybrid,
+            # 'SelfTAM': attention_self_tam,
+            # 'MultiHeadTAM': attention_multihead_tam,
+            # 'Hybrid': attention_hybrid,
             'NadarayaWatson': attention_nadaraya
         }
         

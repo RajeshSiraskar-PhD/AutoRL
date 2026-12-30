@@ -1,0 +1,6 @@
+# Colours are in themes.py, because the app switches between them while running.
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
