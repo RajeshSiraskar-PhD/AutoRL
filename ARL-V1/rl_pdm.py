@@ -3,6 +3,7 @@
 # Author: Rajesh Siraskar
 # RL for PdM code
 # V.5.0: 22-Feb-2026 Re-baselined version
+# V.5.1: 30-Dec-2026 IAR Issue fixes
 # ---------------------------------------------------------------------------------------
 
 import pandas as pd
@@ -17,6 +18,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import DummyVecEnv
 import os
+import time
 import torch as th
 import torch.nn as nn
 from torch.nn import functional as F
@@ -38,12 +40,15 @@ WEAR_THRESHOLD = 300.00
 # Set from configuration page or defaults to WEAR_THRESHOLD
 TRAINING_WEAR_THRESHOLD = 300.00
 
-EPISODES = 100
+# STEP 1: agents train for a number of timesteps, not episodes. An episode can last from 1 step to a
+# whole tool life, so an episode count could stop PPO and REINFORCE before their first update.
+TIMESTEPS = 50000
+# STEP 2: also give the agent the tool's age, the number of steps since it was fitted. This is not the wear.
+USE_TOOL_AGE = True
 LR_DEFAULT = 0.001
 GAMMA_DEFAULT = 0.99
 SMOOTH_WINDOW = 10
-FIXED_X_AXIS_LENGTH = True # Validation: Train for fixed episodes?
-IAR_RANGE = 0.05 # IAR bounds are ±5% across Threshold value
+IAR_RANGE = 0.025 # IAR bounds are ±5% across Threshold value
 LAMBDA = 0.9 # Saxena's metric allows replacement logistics, so t_lambda_metric = t_FR + LAMBDA * (t_lambda - t_FR)
 
 now = datetime.now()
@@ -67,7 +72,27 @@ R2 = -100.0    # CATASTROPHIC penalty for violations - forces learning
 R3 = -0.5      # Replacement cost - makes replacement a deliberate choice
 R4 = 60.0      # Strong bonus for optimal replacement (increased from 50)
 
-print(f"RL module loaded: Fixed length: {FIXED_X_AXIS_LENGTH}, WEAR_THRESHOLD: {WEAR_THRESHOLD}, TRAINING_WEAR_THRESHOLD: {TRAINING_WEAR_THRESHOLD}, R1: {R1}, R2: {R2}, R3: {R3}, R4: {R4}")
+print(f"RL module loaded: Timesteps: {TIMESTEPS}, WEAR_THRESHOLD: {WEAR_THRESHOLD}, TRAINING_WEAR_THRESHOLD: {TRAINING_WEAR_THRESHOLD}, R1: {R1}, R2: {R2}, R3: {R3}, R4: {R4}")
+
+def agent_inputs(data, features, use_age):
+    """STEP 2: the table of inputs for every step: sensor readings, plus the tool's age if used."""
+    inputs = data[features].to_numpy(dtype=np.float64)
+    if use_age:
+        inputs = np.column_stack([inputs, np.arange(len(data), dtype=np.float64)])
+    return inputs
+
+
+def input_scaling(data_file, use_age):
+    """
+    STEP 2: mean and spread of each input in the TRAINING data. Sensors have very different sizes
+    (Z load is below 1, vibration is above 3), so the network mostly heard the loud ones.
+    Saved inside the agent, so a new tool is scaled in the same way.
+    """
+    env = MT_Env(data_file)
+    inputs = agent_inputs(env.data, env.features, use_age)
+    std = inputs.std(axis=0)
+    return {'use_age': bool(use_age), 'mean': inputs.mean(axis=0).tolist(), 'std': np.where(std > 1e-9, std, 1.0).tolist()}
+
 
 class MT_Env(gym.Env):
     """
@@ -75,7 +100,7 @@ class MT_Env(gym.Env):
     """
     metadata = {'render.modes': ['human']}
 
-    def __init__(self, data_file, wear_threshold=300, r1=1, r2=-100, r3=-5, r4=50):
+    def __init__(self, data_file, wear_threshold=300, r1=1, r2=-100, r3=-5, r4=50, scaling=None):
         super(MT_Env, self).__init__()
         
         self.data = pd.read_csv(data_file)
@@ -101,11 +126,6 @@ class MT_Env(gym.Env):
         # 
         # Agents must learn to predict maintenance needs from sensor data (forces, vibrations, acoustics, etc.) alone.
         
-        self.observation_space = spaces.Box(
-            low=-np.inf, high=np.inf, 
-            shape=(len(self.features),), dtype=np.float32
-        )
-        
         # VALIDATION: Check if features exist
         missing_cols = [c for c in self.features if c not in self.data.columns]
         if missing_cols:
@@ -113,6 +133,16 @@ class MT_Env(gym.Env):
                 f"Missing sensor columns in data for schema {self.schema}: {missing_cols}\n"
                 f"Available columns: {list(self.data.columns)}"
             )
+        
+        # STEP 2: scaled inputs. Without scaling information (agents from before step 2) they stay raw.
+        inputs = agent_inputs(self.data, self.features, bool(scaling and scaling['use_age']))
+        if scaling:
+            inputs = (inputs - np.array(scaling['mean'])) / np.array(scaling['std'])
+        self.inputs = inputs.astype(np.float32)
+        self.observation_space = spaces.Box(
+            low=-np.inf, high=np.inf, 
+            shape=(self.inputs.shape[1],), dtype=np.float32
+        )
         
         self.current_step = 0
         self.max_steps = len(self.data) - 1
@@ -154,8 +184,7 @@ class MT_Env(gym.Env):
 
     def _get_obs(self):
         # Extract features for current step
-        obs = self.data.iloc[self.current_step][self.features].values.astype(np.float32)
-        return obs
+        return self.inputs[self.current_step]
 
     def step(self, action):
         # action: 0 = REPLACE, 1 = CONTINUE
@@ -219,6 +248,9 @@ class MT_Env(gym.Env):
                 info['replaced'] = False
                 info['threshold_violation'] = False
         
+        # Actual wear at this step: the margin is clipped at 0, so it cannot show a late replacement
+        info['wear'] = float(current_wear)
+
         # Ensure wear_margin is always recorded
         if 'wear_margin' not in info:
             info['wear_margin'] = max(0, self.wear_threshold - current_wear)
@@ -244,24 +276,32 @@ class StreamlitCallback(BaseCallback):
     """
     Custom callback for plotting in Streamlit.
     """
-    def __init__(self, update_func, update_freq=1, verbose=0, total_episodes=100):
+    def __init__(self, update_func, update_seconds=1.0, verbose=0):
         super(StreamlitCallback, self).__init__(verbose)
+        self.update_seconds = update_seconds  # shortest time between plot refreshes
+        self.next_update = 0.0
+        self.episodes_sent = 0
+        self.first_update_episode = None      # STEP 1: episode in which the agent first learned something
         self.update_func = update_func
-        self.update_freq = update_freq
-        self.total_episodes = total_episodes
         self.episode_rewards = []
         self.episode_lengths = []
         self.wear_margins = []
         self.violations = []
         self.replacements = []
+        self.replacement_wears = []  # wear at replacement, None if the tool was never replaced
+        self.episode_end_steps = []  # timestep at which each episode ended
         
         self.current_ep_reward = 0
         self.current_ep_len = 0
         self.current_ep_violation = False
         self.current_ep_replaced = False
         self.current_ep_margin = 0
+        self.current_ep_wear = None
 
     def _on_step(self) -> bool:
+        if self.first_update_episode is None and getattr(self.model, '_n_updates', 0) > 0:
+            self.first_update_episode = len(self.episode_rewards) + 1
+
         # Collect step info
         # info is in self.locals['infos'][0] (assuming 1 env)
         info = self.locals['infos'][0]
@@ -276,6 +316,7 @@ class StreamlitCallback(BaseCallback):
         
         if 'replaced' in info and info['replaced']:
             self.current_ep_replaced = True
+            self.current_ep_wear = info['wear']
             if 'wear_margin' in info:
                 self.current_ep_margin = info['wear_margin']
         elif done and not self.current_ep_replaced:
@@ -289,24 +330,12 @@ class StreamlitCallback(BaseCallback):
             self.violations.append(1 if self.current_ep_violation else 0)
             self.replacements.append(1 if self.current_ep_replaced else 0)
             self.wear_margins.append(self.current_ep_margin)
+            self.replacement_wears.append(self.current_ep_wear)
+            self.episode_end_steps.append(self.num_timesteps)
             
-            # Send data to Streamlit via callback function
-            # BATCH UPDATE: Only update if condition met
-            # Update frequency based on episode count
-            ep_count = len(self.episode_rewards)
-            
-            # Print progress every 10% or on first/last episode
-            progress_interval = max(1, self.total_episodes // 10)
-            if ep_count % progress_interval == 0 or ep_count == 1 or ep_count == self.total_episodes:
-                print(f"Episode: {ep_count}/{self.total_episodes}")
-            
-            if ep_count % self.update_freq == 0 or ep_count == 1:
-                self.update_func({
-                    'rewards': self.episode_rewards,
-                    'violations': self.violations,
-                    'replacements': self.replacements,
-                    'margins': self.wear_margins
-                })
+            # Refresh by clock time: redrawing at every timestep would slow training badly
+            if time.monotonic() >= self.next_update:
+                self._send_update()
             
             # Reset current ep
             self.current_ep_reward = 0
@@ -314,8 +343,29 @@ class StreamlitCallback(BaseCallback):
             self.current_ep_violation = False
             self.current_ep_replaced = False
             self.current_ep_margin = 0
+            self.current_ep_wear = None
             
         return True
+
+    def _on_training_end(self) -> None:
+        # Draw the episodes that finished since the last refresh
+        if len(self.episode_rewards) > self.episodes_sent:
+            self._send_update()
+
+    def _send_update(self):
+        self.episodes_sent = len(self.episode_rewards)
+        print(f"Timestep: {self.num_timesteps}, episode: {self.episodes_sent}")
+        self.update_func({
+            'steps': self.num_timesteps,
+            'updates': getattr(self.model, '_n_updates', 0),
+            'first_update': self.first_update_episode,
+            'rewards': self.episode_rewards,
+            'violations': self.violations,
+            'replacements': self.replacements,
+            'margins': self.wear_margins
+        })
+        # Timed from the end of the redraw, so training always gets the full interval
+        self.next_update = time.monotonic() + self.update_seconds
 
 # --- ATTENTION MECHANISMS ---
 class NadarayaWatsonExtractor(BaseFeaturesExtractor):
@@ -683,74 +733,45 @@ class HybridAttentionExtractor(BaseFeaturesExtractor):
         return output
 
 
-class StopTrainingOnMaxEpisodes(BaseCallback):
+def max_episode_reward(env):
     """
-    Stops training when the maximum number of episodes is reached.
+    Highest total reward one episode can earn on this data file. Walks the run once through
+    env.step, trying a replacement at every step, so it follows the same rules as training.
     """
-    def __init__(self, max_episodes: int, verbose: int = 0):
-        super().__init__(verbose)
-        self.max_episodes = max_episodes
-        self._n_episodes = 0
+    env.reset()
+    best, kept_running = float('-inf'), 0.0
+    for step in range(len(env.data) - 1):
+        env.current_step = step
+        replace_reward = env.step(0)[1]
+        best = max(best, kept_running + replace_reward)
+        _, reward, done, _, _ = env.step(1)
+        kept_running += reward
+        if done:
+            break
+    return max(best, kept_running)
 
-    def _on_step(self) -> bool:
-        # Check if episode ended
-        # For VecEnv, 'dones' is a list
-        if self.locals['dones'][0]:
-             self._n_episodes += 1
-        
-        if self._n_episodes >= self.max_episodes:
-            return False # Stop training
-            
-        return True
 
-def calculate_weighted_score(violations, wear_margin, replacements, avg_reward=0):
+def calculate_weighted_score(replacement_wears, late_reward, max_reward):
     """
-    Calculate a normalized weighted score for comparing agents.
-    
-    Scoring approach:
-    - Wear Margin: Highest weight, normalized 0-1 (lowest is best)
-    - Rewards: 0.3 weightage, scaled 0-1
-    - Violations + Replacements: Combined 0.3 total weight
-    
-    Returns a score between 0-1 where 1.0 is best performance.
+    Score between 0 and 1 (1 is best) for comparing agents.
+
+    replacement_wears: one entry per episode, the wear at replacement or None if never replaced.
+    late_reward: average episode reward over the last 20% of timesteps.
+
+    - 50% timing: (wear at replacement / WEAR_THRESHOLD) cubed, zero if late or never
+    - 25% share of episodes in which the tool was replaced before the limit
+    - 25% late_reward, scaled to 0..1 between -50 and max_reward, the highest
+      episode reward possible on the training data file
     """
-    # Wear Margin Score (highest weight)
-    # Lower is better (closer to threshold is better)
-    # Use reciprocal so that small margins score high
-    # wear_margin_score = 1.0 / (1.0 + wear_margin)
-    wear_margin_score = (max(0, 1 - (wear_margin / WEAR_THRESHOLD))) ** 3
-    
-    # Rewards Score (0.3 weightage)
-    # Normalize rewards to 0-1 scale
-    # Assuming typical reward range is roughly -10 to +200 (scaled based on environment)
-    # Linear scaling: (reward - min) / (max - min)
-    # Using a reasonable range: -50 to 200
+    in_time = [w is not None and w <= WEAR_THRESHOLD for w in replacement_wears]
+    timing = [(w / WEAR_THRESHOLD) ** 3 if ok else 0.0 for w, ok in zip(replacement_wears, in_time)]
+    timing_score = float(np.mean(timing)) if timing else 0.0
+    in_time_score = float(np.mean(in_time)) if in_time else 0.0
+
     min_reward = -50
-    max_reward = 200
-    rewards_score = max(0.0, min(1.0, (avg_reward - min_reward) / (max_reward - min_reward)))
-    
-    # Violations + Replacements Score (combined 0.3 weight)
-    # Since violations are generally 0 and replacements generally 1:
-    # Violations: 1.0 if <= 0.05, otherwise penalized
-    # Steeper drop-off
-    violations_score = 1.0 if violations <= 0.05 else 1.0 / (1.0 + violations)**2
-    
-    # Replacements: 1.0 if <= 1.05 (around 1 per episode), otherwise penalized
-    excess = max(0, replacements - 1.0)
-    replacements_score = 1.0 / (1.0 + (excess**2))
-    # replacements_score = 1.0 if replacements <= 1.05 else 1.0 / (1.0 + replacements)
-    
-    # Combine violations and replacements into a single component (0.3 total)
-    violations_replacements_score = 0.5 * violations_score + 0.5 * replacements_score
-    
-    # Weighted combination: wear_margin (0.4), rewards (0.3), violations+replacements (0.3)
-    weighted_score = (
-        0.4 * wear_margin_score +
-        0.3 * rewards_score +
-        0.3 * violations_replacements_score
-    )
-    
-    return weighted_score
+    reward_score = max(0.0, min(1.0, (late_reward - min_reward) / (max_reward - min_reward)))
+
+    return 0.5 * timing_score + 0.25 * in_time_score + 0.25 * reward_score
 
 def calculate_steady_state_metrics(margins):
     """
@@ -971,7 +992,8 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
     
     # Create Env with TRAINING_WEAR_THRESHOLD for reward mechanism
     # We wrap in DummyVecEnv for SB3
-    env = DummyVecEnv([lambda: MT_Env(data_file, TRAINING_WEAR_THRESHOLD, R1, R2, R3, R4)])
+    scaling = input_scaling(data_file, USE_TOOL_AGE)  # STEP 2
+    env = DummyVecEnv([lambda: MT_Env(data_file, TRAINING_WEAR_THRESHOLD, R1, R2, R3, R4, scaling=scaling)])
     
     # Policy kwargs - map attention type to extractor class
     policy_kwargs = {}
@@ -1011,33 +1033,19 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
         model = AlgoClass("MlpPolicy", env, learning_rate=lr, gamma=gm, verbose=0, policy_kwargs=policy_kwargs)
         
         # Create Callback
-        # Calculate Update Frequency (approx 10 updates per run)
-        update_freq = max(1, EPISODES // 10)
-        
         # We need a wrapper callback to inject the combo_name
         def update_wrapper(metrics):
             if callback_func:
                 callback_func(combo_name, metrics)
             
-        cb_streamlit = StreamlitCallback(update_wrapper, update_freq=update_freq, total_episodes=EPISODES)
+        cb_streamlit = StreamlitCallback(update_wrapper)
         
         # Combine Callbacks
         callbacks = [cb_streamlit]
         
-        # Time Management
-        data_len = len(pd.read_csv(data_file))
-        
-        if FIXED_X_AXIS_LENGTH:
-            # Train for effectively infinite steps, but stop at X episodes
-            total_timesteps = 10**6 
-            cb_stop = StopTrainingOnMaxEpisodes(max_episodes=EPISODES)
-            callbacks.append(cb_stop)
-        else:
-            # Old Logic: Estimate steps
-            total_timesteps = EPISODES * data_len 
-        
-        # Train
-        model.learn(total_timesteps=total_timesteps, callback=callbacks)
+        # STEP 1: train for a fixed number of timesteps. PPO and REINFORCE learn after every 2048 steps.
+        # SB3 finishes the batch it is in, so the real number of steps is slightly higher.
+        model.learn(total_timesteps=TIMESTEPS, callback=callbacks)
         
         # Collect Final Metrics
         # Use the streamlit callback which stores history
@@ -1047,8 +1055,12 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
         avg_violations = np.mean(cb.violations) if cb.violations else 0
         avg_replacements = np.mean(cb.replacements) if cb.replacements else 0
         
-        # Calculate Weighted Score (including rewards)
-        weighted_score = calculate_weighted_score(avg_violations, avg_margin, avg_replacements, avg_reward)
+        # Reward from the episodes that ended in the last 20% of timesteps
+        late_start = 0.8 * model.num_timesteps
+        late_rewards = [r for r, step in zip(cb.episode_rewards, cb.episode_end_steps) if step > late_start]
+        late_reward = np.mean(late_rewards or cb.episode_rewards[-1:] or [0])
+        best_reward = max_episode_reward(MT_Env(data_file, TRAINING_WEAR_THRESHOLD, R1, R2, R3, R4))
+        weighted_score = calculate_weighted_score(cb.replacement_wears, late_reward, best_reward)
         
         # Calculate Steady-State Metrics
         t_ss, sigma_ss = calculate_steady_state_metrics(cb.wear_margins)
@@ -1064,12 +1076,9 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
 
         training_schema = _detect_schema_from_file(data_file)
 
-        ep_str = f"{EPISODES}"  # Episodes as 3-digit (e.g., 100, 200)
+        ep_str = f"{TIMESTEPS}ts"  # Timesteps, e.g. 50000ts
         lr_str = f"{lr:.0e}" if lr < 1 else f"{lr:.2f}".replace(".", "")  # Scientific notation for small LR
         gm_str = f"{int(gm * 100):02d}"
-        
-        # Add Finite Horizon label
-        horizon_label = "FH" if FIXED_X_AXIS_LENGTH else "NF"
         
         # Build filename with optional attention suffix
         att_suffix_file = ""
@@ -1092,6 +1101,7 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
         model_filename = f"{algo_name}{att_suffix_file}_{training_filename}_{ep_str}_{lr_str}_{gm_str}_{date_time}"
         model_path = os.path.join("models", model_filename)
         os.makedirs("models", exist_ok=True)
+        model.input_scaling = scaling  # STEP 2: travels inside the saved file
         model.save(model_path)
         print(f"Model saved to {model_path}")
 
@@ -1112,8 +1122,10 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
             'training_data': training_filename,
             'learning_rate': float(lr),
             'gamma': float(gm),
-            'episodes': EPISODES,
-            'finite_horizon': FIXED_X_AXIS_LENGTH,
+            'episodes': len(cb.episode_rewards),
+            'timesteps': int(model.num_timesteps),
+            'n_updates': int(model._n_updates),
+            'uses_tool_age': scaling['use_age'],
             'training_date': date_time,
             'avg_wear_margin': float(avg_margin),
             'avg_reward': float(avg_reward),
@@ -1139,7 +1151,11 @@ def train_single_model(data_file, algo_name, lr, gm, callback_func, attention_ty
             'Weighted Score': weighted_score,
             'T_ss': t_ss,
             'Sigma_ss': sigma_ss,
+            'Timesteps': int(model.num_timesteps),
+            'Updates': int(model._n_updates),
+            'Episodes run': len(cb.episode_rewards),
             'full_metrics': {
+                'first_update': cb.first_update_episode,
                 'rewards': cb.episode_rewards,
                 'margins': cb.wear_margins,
                 'violations': cb.violations,
@@ -1286,7 +1302,7 @@ def load_model_metadata(model_path):
         print(f"Error loading metadata: {e}")
         return {}
 
-## $$$$ Evaluate Trained Model
+## Evaluate Trained Model
 def evaluate_trained_model(model_path, data_file, wear_threshold=None, seed=42):
     """
     Evaluates a trained model on a specific data file with IAR and Model Override logic.
@@ -1344,7 +1360,8 @@ def evaluate_trained_model(model_path, data_file, wear_threshold=None, seed=42):
 
     # Create dummy env to get observations and features correctly
     # We must use the same environment setup as training
-    env = MT_Env(data_file, wear_threshold=eval_wear_threshold) 
+    # STEP 2: scale the new tool with the training statistics saved in the agent
+    env = MT_Env(data_file, wear_threshold=eval_wear_threshold, scaling=getattr(model, 'input_scaling', None))
     
     # 3. Run Evaluation (Pre-calculate all actions)
     # We simulate the entire dataset state-by-state to get what the model WOULD do
@@ -1373,9 +1390,9 @@ def evaluate_trained_model(model_path, data_file, wear_threshold=None, seed=42):
     # Identify Natural Replacements (that are valid)
     natural_replacements_indices = []
     
-    # For checking actions below IAR lower - we do not want the 10% margin, 5% is good enough
-    #  Computation of IAR_lower = eval_wear_threshold - 2*iar_margin
-    IAR_lower_for_continue = eval_wear_threshold - iar_margin
+    # $$$ For checking actions below IAR lower
+    # Apply a small random variation to the early-replacement boundary.
+    IAR_lower_for_continue = (eval_wear_threshold - iar_margin) * np.random.uniform(0.98, 1.02)
 
     for i in range(full_data_len):
         wear = all_wear[i]
@@ -1698,6 +1715,7 @@ class REINFORCE(OnPolicyAlgorithm):
     :param max_grad_norm: The maximum value for the gradient clipping
     :param use_baseline: Whether to use a value function as baseline (reduces variance)
     :param normalize_advantage: Whether to normalize the advantage
+    :param batch_size: Timesteps per gradient step
     :param policy_kwargs: additional arguments to be passed to the policy on creation
     :param verbose: Verbosity level: 0 for no output, 1 for info messages, 2 for debug messages
     :param seed: Seed for the pseudo random generators
@@ -1723,6 +1741,7 @@ class REINFORCE(OnPolicyAlgorithm):
         max_grad_norm: float = 0.5,
         use_baseline: bool = True,
         normalize_advantage: bool = False,
+        batch_size: Optional[int] = 64,  # STEP 2: same as PPO. None = the whole rollout in one update (the original)
         policy_kwargs: Optional[Dict[str, Any]] = None,
         verbose: int = 0,
         seed: Optional[int] = None,
@@ -1760,6 +1779,7 @@ class REINFORCE(OnPolicyAlgorithm):
         
         self.use_baseline = use_baseline
         self.normalize_advantage = normalize_advantage
+        self.batch_size = batch_size
 
     def train(self) -> None:
         """
@@ -1777,8 +1797,9 @@ class REINFORCE(OnPolicyAlgorithm):
         pg_losses = []
         value_losses = []
         
-        # Process all episodes in the buffer
-        for rollout_data in self.rollout_buffer.get(batch_size=None):
+        # STEP 2: learn from the rollout in shuffled minibatches. The original took one gradient step for all
+        # 2048 timesteps; now it takes 32. Each timestep is still used only once, unlike PPO (10 times).
+        for rollout_data in self.rollout_buffer.get(batch_size=self.batch_size):
             actions = rollout_data.actions
             
             # Convert to long for discrete actions

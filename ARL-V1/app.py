@@ -1,1639 +1,779 @@
 # ---------------------------------------------------------------------------------------
-# AutoRL: Auto-train Predictive Maintenance Agents 
+# AutoRL: Auto-train Predictive Maintenance Agents
 # Author: Rajesh Siraskar
 # Web-UX code
+# V.5.1: 30-Dec-2026 V5 with the ARL-V2 look. rl_pdm.py and batch_train.py are the V5 originals.
+# V.5.3: 30-Dec-2026 STEP 2: REINFORCE minibatches, scaled inputs, tool age
+# V.5.2: 30-Dec-2026 STEP 1: train by timesteps instead of episodes
 # V.5.0: 22-Feb-2026 Re-baselined version
 # ---------------------------------------------------------------------------------------
-
-import streamlit as st
-import pandas as pd
-import numpy as np
+"""
+Streamlit front end for the original (V1) method, kept for a before and after comparison with ARL-V2.
+Pages are functions at the bottom of this file. Figures are in charts.py, landing page graphics in
+home.py and colours in themes.py. Training, attention, scoring and evaluation are in rl_pdm.py, where the
+changes made while learning are marked STEP 1, STEP 2 and so on.
+"""
 import os
-os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
-import rl_pdm # Import our backend
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+import re
+import tempfile
 from datetime import datetime
-try:
-    from openpyxl import load_workbook
-    from openpyxl.utils.dataframe import dataframe_to_rows
-except ImportError:
-    openpyxl = None
+from importlib.util import find_spec
+from pathlib import Path
 
-# --- CONFIG ---
-st.set_page_config(page_title="AutoRL - Predictive Maintenance", layout="wide")
+os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
 
-# --- CUSTOM CSS (Dark Theme) ---
-st.markdown("""
-<style>
-    /* Main Background */
-    .stApp {
-        background-color: #1E1E2E;
-        color: #F5E0B5;
-    }
-    
-    /* Sidebar/Columns */
-    section[data-testid="stSidebar"] {
-        background-color: #2D2D44;
-    }
-    
-    /* Texts title: #f5a55b labels #95b8d1 */
-    h1 {
-        color: #32a6a8 !important;
-    }
+import numpy as np
+import pandas as pd
+import streamlit as st
 
-    h2, h3, p, label {
-        color: #32a6a8 !important;
-    }
-    
-    /* Metrics */
-    div[data-testid="stMetricValue"] {
-        color: #F5E0B5 !important;
-    }
-    
-    /* Warnings and Errors - make text white */
-    .stAlert, .stWarning, .stError, .stInfo {
-        color: #e0e0e0 !important;
-    }
-    
-    /* Target all nested elements and text within alerts */
-    .stAlert *, .stWarning *, .stError *, .stInfo * {
-        color: #e0e0e0 !important;
-    }
-    
-    /* Target markdown text within alerts */
-    .stAlert p, .stWarning p, .stError p, .stInfo p {
-        color: #e0e0e0 !important;
-    }
-    
-    .stAlert span, .stWarning span, .stError span, .stInfo span {
-        color: #e0e0e0 !important;
-    }
-    
-    .stAlert strong, .stWarning strong, .stError strong, .stInfo strong {
-        color: #e0e0e0 !important;
-    }
-    
-    /* Deep nesting fallback */
-    .stAlert>div>div, .stWarning>div>div, .stError>div>div, .stInfo>div>div {
-        color: #e0e0e0 !important;
-    }
-    
-    .stAlert>div>div>p, .stWarning>div>div>p, .stError>div>div>p, .stInfo>div>div>p {
-        color: #e0e0e0 !important;
-    }
-    
-    /* Inputs */
-    .stTextInput>div>div>input {
-        background-color: #2D2D44;
-        color: #F5E0B5;
-    }
-    .stNumberInput>div>div>input {
-        background-color: #2D2D44;
-        color: #F5E0B5;
-    }
-    .stTextArea>div>div>textarea {
-        background-color: #2D2D44;
-        color: #F5E0B5;
-    }
-    
-    /* Buttons #2196F3 hover: #1976D2 ##313e85 #1111d9*/
-    .stButton>button {
-        background-color: #0660ba; 
-        color: #FFFFFF !important;
-        border-radius: 5px;
-        border: none;
-        transition: background-color 0.3s ease;
-        font-weight: bold !important;
-        font-size: 14px !important;
-    }
-    
-    .stButton>button p, .stButton>button span {
-        color: #FFFFFF !important;
-    }
-    .stButton>button:hover {
-        background-color: #1c04b8;
-        color: #b0e7e8 !important;
-    }
-    
-    /* Metrics/Plots Background */
-    .plot-container {
-        background-color: #2D2D44;
-        padding: 10px;
-        border-radius: 5px;
-    }
-</style>
-""", unsafe_allow_html=True)
+import charts
+import home
+import themes
 
-# --- HELPER FUNCTIONS ---
-def save_uploaded_file(uploaded_file):
-    try:
-        with open("temp_sensor_data.csv", "wb") as f:
-            f.write(uploaded_file.getbuffer())
-        return "temp_sensor_data.csv"
-    except Exception as e:
-        return None
+HERE = Path(__file__).resolve().parent
+# rl_pdm saves to a relative "models" folder. Pin the working directory so that output always
+# lands beside this file, wherever Streamlit was started from.
+os.chdir(HERE)
 
-def smooth_data(data, window_size):
-    if len(data) < window_size:
-        return data
-    return pd.Series(data).rolling(window=window_size, min_periods=1).mean().tolist()
+import rl_pdm  # noqa: E402
 
-def save_evaluation_results_to_excel(eval_results, model_name, test_file_name):
-    """
-    Save evaluation results to Excel file, creating new file or appending to existing.
-    
-    Args:
-        eval_results: Dictionary with evaluation results and training_metadata
-        model_name: Name of the model being evaluated
-        test_file_name: Name of the test file used
-    """
-    try:
-        file_path = "Evaluation_Results.xlsx"
-        
-        # Extract data from eval_results
-        training_meta = eval_results.get('training_metadata', {})
-        
-        # Create row data with all fields
-        row_data = {
-            'Date-Time': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-            'Model Name': model_name,
-            'Test File': test_file_name,
-            # Training Metadata
-            'Algorithm': training_meta.get('algorithm', 'N/A'),
-            'Attention Mechanism': training_meta.get('attention_mechanism', 'None'),
-            'Training Data': training_meta.get('training_data', 'N/A'),
-            'Learning Rate': training_meta.get('learning_rate', 'N/A'),
-            'Gamma': training_meta.get('gamma', 'N/A'),
-            'Episodes': training_meta.get('episodes', 'N/A'),
-            'Finite Horizon': training_meta.get('finite_horizon', 'N/A'),
-            'Training Date': training_meta.get('training_date', 'N/A'),
-            'Avg Wear Margin': training_meta.get('avg_wear_margin', 'N/A'),
-            'Avg Reward': training_meta.get('avg_reward', 'N/A'),
-            'Avg Violations (Train)': training_meta.get('avg_violations', 'N/A'),
-            'Avg Replacements (Train)': training_meta.get('avg_replacements', 'N/A'),
-            'Weighted Score': training_meta.get('weighted_score', 'N/A'),
-            'T_ss': training_meta.get('t_ss', 'N/A'),
-            'Sigma_ss': training_meta.get('sigma_ss', 'N/A'),
-            # Evaluation Results
-            'Tool Usage %': f"{100*eval_results.get('tool_usage_pct', 0):.1f}%" if eval_results.get('tool_usage_pct') is not None else 'N/A',
-            'Lambda': eval_results.get('lambda', 'N/A'),
-            'Threshold Violations (Eval)': eval_results.get('threshold_violations', 'N/A'),
-            'T_wt': eval_results.get('T_wt', 'N/A'),
-            't_FR': eval_results.get('t_FR', 'N/A')
-        }
-        
-        # Check if file exists
-        if os.path.exists(file_path):
-            # Append to existing file
-            df_existing = pd.read_excel(file_path)
-            df_new = pd.DataFrame([row_data])
-            df_combined = pd.concat([df_existing, df_new], ignore_index=True)
-            df_combined.to_excel(file_path, index=False, sheet_name='Results')
-            st.toast(f"✅ Results appended", icon="✅")
-        else:
-            # Create new file
-            df_new = pd.DataFrame([row_data])
-            df_new.to_excel(file_path, index=False, sheet_name='Results')
-            st.toast(f"✅ File created: {file_path}", icon="✅")
-        
+st.set_page_config(page_title="AutoRL", page_icon=":material/build_circle:", layout="wide")
+
+# --- THEME ---
+if themes.apply(themes.DEFAULT):
+    # Streamlit sends theme settings at the start of a run, so one more run is needed. It happens at
+    # the end of this file, because rerunning before the widgets are drawn would reset them.
+    st.session_state["theme_changed"] = True
+charts.use_theme(themes.colors(), themes.chart_surface(themes.colors()))
+st.html(themes.css())
+
+# --- CONSTANTS ---
+ALGORITHMS = ["PPO", "A2C", "DQN", "REINFORCE"]
+ATTENTION = {  # backend name -> label
+    "Temporal": "Temporal",
+    "MultiHead": "Multi-head",
+    "SelfAttn": "Self-attention",
+    "NW": "Nadaraya-Watson",
+}
+PIPELINES = {
+    "autorl": "AutoRL",
+    "base": "Base",
+    "attention": "Attention",
+}
+PIPELINE_HELP = {
+    "autorl": "Trains every base agent, picks the best score, then adds each attention mechanism to that one.",
+    "base": "Trains every algorithm without attention.",
+    "attention": "Trains every algorithm with every attention mechanism.",
+}
+SENSOR_COUNT = {"IEEE": 7, "SIT": 8}
+# Read-only sample data. The original project folder is one level up from ARL-V1.
+DATA_FOLDERS = ["data", "evalaution-data"]
+MODEL_FOLDERS = ["models", "Pre-trained-Agents"]
+TRAINING_XLSX = HERE / "Model_Training_Results.xlsx"
+EVALUATION_XLSX = HERE / "Evaluation_Results.xlsx"
+HAS_EXCEL = find_spec("openpyxl") is not None
+
+
+# $$$ Show hyper-params
+DEFAULTS = {
+    "pipeline": "autorl",
+    "algorithms": ALGORITHMS,
+    "attention": list(ATTENTION),
+    "timesteps": 50_000,
+    "use_age": True,
+    "lr_text": "1e-4, 5e-4, 1e-3",
+    "gamma_text": "0.95, 0.99",
+    "activation": "ReLU",
+    "threshold": 300,           # $$$. 285 for training, 300 for inference
+}
+for key, value in DEFAULTS.items():
+    st.session_state.setdefault(key, value)
+    # Re-assigning keeps a widget's value while another page is open.
+    st.session_state[key] = st.session_state[key]
+
+ss = st.session_state
+ss.setdefault("results", [])       # successful and failed training results, in order
+ss.setdefault("run", None)         # the training queue, see start_run()
+ss.setdefault("train_data", None)  # {'name', 'path'}
+ss.setdefault("eval_data", None)
+ss.setdefault("evaluation", None)  # {'model', 'data', 'result'}
+ss.setdefault("colors", {})
+if "workdir" not in ss:
+    ss.workdir = tempfile.mkdtemp(prefix="autorl_")
+
+
+# --- DATA ---
+@st.cache_data(show_spinner=False)
+def read_data(path, mtime):
+    return pd.read_csv(path)
+
+
+def load_data(dataset):
+    return read_data(dataset["path"], os.path.getmtime(dataset["path"]))
+
+
+def schema_of(columns):
+    if "force_x" in columns and "acoustic_emission_rms" in columns:
+        return "IEEE"
+    if "Vib_Spindle" in columns and "Sound_Spindle" in columns:
+        return "SIT"
+    return "UNKNOWN"
+
+
+def sensor_columns(data):
+    return [c for c in data.columns if c.lower() not in ("time", "tool_wear", "action_code")]
+
+
+def fits_schema(data, schema):
+    """Agents read sensors by position, so a file with other column names still fits if the count matches."""
+    found = schema_of(data.columns)
+    if schema not in SENSOR_COUNT or found == schema:
         return True
-        
+    return found == "UNKNOWN" and len(sensor_columns(data)) == SENSOR_COUNT[schema]
+
+
+def data_problem(dataset):
+    """Return a message if the file cannot be used, else None."""
+    try:
+        data = load_data(dataset)
     except Exception as e:
-        st.error(f"Error saving evaluation results: {e}")
-        return False
+        return f"{dataset['name']} could not be read as a CSV file: {e}"
+    if "tool_wear" not in data.columns:
+        return f"{dataset['name']} has no tool_wear column. Training and evaluation both need it."
+    if len(data) < 2:
+        return f"{dataset['name']} has no usable rows."
+    text = [c for c in sensor_columns(data) + ["tool_wear"] if not pd.api.types.is_numeric_dtype(data[c])]
+    if text:
+        return f"{dataset['name']} has non-numeric values in: {', '.join(text)}."
+    gaps = [c for c in sensor_columns(data) + ["tool_wear"] if data[c].isna().any()]
+    if gaps:
+        return f"{dataset['name']} has missing values in: {', '.join(gaps)}."
+    return None
 
-def plot_4_panel(metrics, title, height=600, data_filename=None, t_ss=None, sigma_ss=None):
-    """
-    Helper to generate the 4-panel plot.
-    
-    metrics: dict with 'rewards', 'margins', 'violations', 'replacements'
-    title: plot title
-    height: plot height
-    data_filename: optional filename to add to title
-    t_ss: episode where steady state begins (for wear margin plot)
-    sigma_ss: standard deviation in steady state (for wear margin plot)
-    """
-    # Smooth data
-    # Window: 10 eps or 10% of len
-    n_points = len(metrics['rewards'])
-    window = max(10, int(n_points * 0.1))
-    
-    s_rewards = smooth_data(metrics['rewards'], window)
-    s_margins = smooth_data(metrics['margins'], window)
-    # Violations and Replacements are binary 0/1 usually, smoothing gives 'rate'
-    s_violations = smooth_data(metrics['violations'], window)
-    s_replacements = smooth_data(metrics['replacements'], window)
-    
-    # Create Grid Plot
-    fig = make_subplots(rows=2, cols=2, subplot_titles=("Avg Reward", "Wear Margin", "Violation Rate", "Replacement Rate"))
-    
-    # Add Traces (Legend removed)
-    # Colors for each metric
-    c1, c2, c3, c4 = '#636EFA', '#EF553B', '#00CC96', '#AB63FA'
-    
-    # Reward
-    fig.add_trace(go.Scatter(y=metrics['rewards'], line=dict(color=c1, width=1), opacity=0.3, showlegend=False), row=1, col=1)
-    fig.add_trace(go.Scatter(y=s_rewards, line=dict(color=c1, width=3), name='Reward', showlegend=False), row=1, col=1)
-    
-    # Margin
-    fig.add_trace(go.Scatter(y=metrics['margins'], line=dict(color=c2, width=1), opacity=0.3, showlegend=False), row=1, col=2)
-    fig.add_trace(go.Scatter(y=s_margins, line=dict(color=c2, width=3), name='Margin', showlegend=False), row=1, col=2)
-    
-    # Add steady-state visualization to Wear Margin plot (row=1, col=2)
-    if t_ss is not None and t_ss > 0:
-        t_ss_val = min(t_ss, len(metrics['margins']) - 1)
-        
-        # Add vertical line marking steady state start
-        fig.add_vline(
-            x=t_ss_val,
-            line_dash="dash",
-            line_color="#999",
-            annotation_text=f"T_ss={int(t_ss_val)}",
-            annotation_position="top",
-            row=1,
-            col=2
-        )
-        
-        # Add shaded region for steady state
-        fig.add_vrect(
-            x0=t_ss_val,
-            x1=len(metrics['margins']),
-            fillcolor="#00CC96",
-            opacity=0.15,
-            layer="below",
-            line_width=0,
-            row=1,
-            col=2
-        )
-        
-        # Add band showing ±sigma_ss around mean in steady state
-        if sigma_ss is not None and sigma_ss >= 0:
-            steady_margins = metrics['margins'][int(t_ss_val):]
-            if len(steady_margins) > 0:
-                mean_ss = np.mean(steady_margins)
-                upper_band = [mean_ss + sigma_ss] * len(steady_margins)
-                lower_band = [mean_ss - sigma_ss] * len(steady_margins)
-                
-                # Create x values for steady state region
-                ss_x = list(range(int(t_ss_val), len(metrics['margins'])))
-                
-                # Add upper and lower bands (as traces for legend)
-                fig.add_trace(
-                    go.Scatter(
-                        x=ss_x,
-                        y=upper_band,
-                        line=dict(color='rgba(0,204,150,0)', width=0),
-                        showlegend=False,
-                        hoverinfo='skip'
-                    ),
-                    row=1,
-                    col=2
-                )
-                fig.add_trace(
-                    go.Scatter(
-                        x=ss_x,
-                        y=lower_band,
-                        fill='tonexty',
-                        line=dict(color='rgba(0,204,150,0)', width=0),
-                        fillcolor='rgba(0,204,150,0.2)',
-                        name=f'±σ_ss ({sigma_ss:.2f})',
-                        showlegend=True,
-                        hoverinfo='skip'
-                    ),
-                    row=1,
-                    col=2
-                )
-    
-    # Violations
-    fig.add_trace(go.Scatter(y=metrics['violations'], line=dict(color=c3, width=1), opacity=0.3, showlegend=False), row=2, col=1)
-    fig.add_trace(go.Scatter(y=s_violations, line=dict(color=c3, width=3), name='Violations', showlegend=False), row=2, col=1)
-    
-    # Replacements
-    fig.add_trace(go.Scatter(y=metrics['replacements'], line=dict(color=c4, width=1), opacity=0.3, showlegend=False), row=2, col=2)
-    fig.add_trace(go.Scatter(y=s_replacements, line=dict(color=c4, width=3), name='Replacements', showlegend=False), row=2, col=2)
-    
-    # Build final title with optional data filename
-    final_title = title
-    if data_filename:
-        final_title = f"{title} | Data: {data_filename}"
-    
-    fig.update_layout(title_text=final_title, height=height, template="plotly_white", plot_bgcolor='#f0f2f6')
-    fig.update_xaxes(showgrid=True, gridwidth=1, gridcolor='white')
-    fig.update_yaxes(showgrid=True, gridwidth=1, gridcolor='white')
-    return fig
 
-def plot_evaluation_results(eval_results, model_name):
-    """
-    Generate dual-axis plot for evaluation:
-    - Left axis: Tool Wear (blue line)
-    - Right axis: Actions (red spikes for replacements, blue for model overrides)
-    - Dotted line: Wear Threshold
-    - Shaded regions: IAR (Ideal Action Region) if present
-    """
-    fig = make_subplots(
-        rows=1, cols=1,
-        specs=[[{"secondary_y": True}]]
-    )
-    
-    timesteps = eval_results['timesteps']
-    tool_wear = eval_results['tool_wear']
-    actions = eval_results['actions']
-    wear_threshold = eval_results['wear_threshold']
-    
-    # Add tool wear as blue line on primary y-axis
-    fig.add_trace(
-        go.Scatter(
-            x=timesteps,
-            y=tool_wear,
-            name="Tool Wear",
-            line=dict(color='#636EFA', width=3),
-            mode='lines'
-        ),
-        secondary_y=False
-    )
-    
-    # Add wear threshold as dotted line on primary y-axis
-    fig.add_hline(
-        y=wear_threshold,
-        line_dash="dot",
-        line_color="gray",
-        annotation_text="Wear Threshold",
-        annotation_position="top right",
-        secondary_y=False
-    )
-    
-    # Always attempt to plot IAR lines; warn if missing
-    IAR_lower = eval_results.get('IAR_lower', None)
-    IAR_upper = eval_results.get('IAR_upper', None)
-    if IAR_lower is not None and IAR_upper is not None:
-        # Add lower and upper bounds with clearer styling and in-plot labels
-        iar_color = "#8FD19E"  # pastel green
-        fig.add_hline(
-            y=IAR_lower,
-            line_dash="dot",
-            line_color=iar_color,
-            line_width=2,
-            opacity=0.95,
-            secondary_y=False
-        )
-        fig.add_hline(
-            y=IAR_upper,
-            line_dash="dot",
-            line_color=iar_color,
-            line_width=2,
-            opacity=0.95,
-            secondary_y=False
-        )
+def data_library():
+    """CSV files in the known data folders, here and in the parent project."""
+    found = {}
+    for root in (HERE, HERE.parent):
+        for folder in DATA_FOLDERS:
+            for path in sorted((root / folder).rglob("*.csv")):
+                found.setdefault(f"{path.stem}  ({folder})", str(path))
+    return found
 
-        # Put IAR labels slightly inside the right edge for readability
-        fig.add_annotation(
-            x=0.97,
-            y=IAR_upper,
-            xref="paper",
-            yref="y",
-            text="AR Upper",
-            showarrow=False,
-            xanchor="right",
-            yanchor="middle",
-            bgcolor="rgba(30,30,46,0.75)",
-            bordercolor=iar_color,
-            borderwidth=1,
-            font=dict(color=iar_color, size=11)
-        )
-        fig.add_annotation(
-            x=0.97,
-            y=IAR_lower,
-            xref="paper",
-            yref="y",
-            text="AR Lower",
-            showarrow=False,
-            xanchor="right",
-            yanchor="middle",
-            bgcolor="rgba(30,30,46,0.75)",
-            bordercolor=iar_color,
-            borderwidth=1,
-            font=dict(color=iar_color, size=11)
-        )
+
+def data_picker(slot, schema=None, disabled=False):
+    """Choose a CSV from the project folders or upload one. Stores it in session_state[slot]."""
+    library = data_library()
+    if schema in ("IEEE", "SIT"):
+        library = {k: v for k, v in library.items()
+                   if fits_schema(read_data(v, os.path.getmtime(v)), schema)}
+    source = "Upload"
+    if library:
+        source = st.segmented_control("Data source", ["Project files", "Upload"], default="Project files",
+                                      key=f"{slot}_source", label_visibility="collapsed",
+                                      disabled=disabled) or "Project files"
+    if source == "Project files":
+        names = list(library)
+        current = ss[slot]["path"] if ss[slot] else None
+        index = next((i for i, n in enumerate(names) if library[n] == current), None)
+        choice = st.selectbox("Data file", names, index=index, placeholder="Choose a file",
+                              key=f"{slot}_file_{schema}", disabled=disabled)
+        if choice:
+            ss[slot] = {"name": Path(library[choice]).stem, "path": library[choice]}
+        elif current and current not in library.values() and not current.startswith(ss.workdir):
+            ss[slot] = None  # chosen for a different machine type
     else:
-        import warnings
-        warnings.warn("IAR_lower and/or IAR_upper missing from eval_results. IAR lines will not be shown.")
-    
-    # Separate replacements into normal (red) and overridden (blue/green)
-    model_override = eval_results.get('model_override', False)
-    override_indices = eval_results.get('override_indices', [])
-    
-    # Normal replacements (red)
-    replacement_timesteps = [t for t, a in zip(timesteps, actions) if a == 0]
-    
-    # If model override, separate the override points from normal replacements
-    if model_override and override_indices:
-        override_replacements = [t for t in replacement_timesteps if t in override_indices]
-        normal_replacements = [t for t in replacement_timesteps if t not in override_indices]
+        upload = st.file_uploader("Sensor data (CSV)", type="csv", key=f"{slot}_upload", disabled=disabled)
+        if upload is not None:
+            # Training and test uploads go to separate folders, so one can never replace the other.
+            folder = Path(ss.workdir) / slot
+            folder.mkdir(parents=True, exist_ok=True)
+            stem = re.sub(r"[^\w\-]+", "_", Path(upload.name).stem)
+            path = folder / f"{stem}.csv"
+            content = upload.getvalue()
+            if not path.exists() or path.read_bytes() != content:
+                path.write_bytes(content)
+            ss[slot] = {"name": stem, "path": str(path)}
+        elif ss[slot]:
+            st.caption(f"Using {ss[slot]['name']}")
+    return ss[slot]
+
+
+# --- MODELS ---
+def model_folders():
+    """Folders that hold saved agents: known names first, then any other folder beside this file."""
+    folders = {}
+    for root in (HERE, HERE.parent):
+        for name in MODEL_FOLDERS:
+            if any((root / name).glob("*.zip")):
+                folders[name if root == HERE else f"{name} (main project)"] = str(root / name)
+    for path in sorted(HERE.iterdir()):
+        if path.is_dir() and path.name not in MODEL_FOLDERS and not path.name.startswith((".", "__")):
+            if any(path.glob("*.zip")):
+                folders[path.name] = str(path)
+    return folders
+
+
+def schema_of_model(name, meta):
+    text = str(meta.get("training_data") or name).upper()
+    return next((s for s in ("IEEE", "SIT") if s in text), "UNKNOWN")
+
+
+# --- INPUT PARSING ---
+def parse_numbers(text, low, high, high_ok):
+    """Parse '0.001, 0.0005'. Returns (values, error)."""
+    values = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            number = float(part)
+        except ValueError:
+            return [], f"'{part}' is not a number."
+        if not (low < number < high or (high_ok and number == high)):
+            return [], f"{part} must be above {low:g} and {'at most' if high_ok else 'below'} {high:g}."
+        if number not in values:
+            values.append(number)
+    return values, None if values else "Enter at least one value."
+
+
+# --- TRAINING QUEUE ---
+def make_task(algo, lr, gamma, attention=None):
+    label = algo + (f" + {ATTENTION[attention]}" if attention else "")
+    return {"algo": algo, "lr": lr, "gamma": gamma, "attention": attention,
+            "label": label, "status": "Waiting", "score": None}
+
+
+def start_run(lrs, gammas):
+    """Button callback: snapshot the settings and build the queue."""
+    grid = [(a, lr, g) for a in ss.algorithms for lr in lrs for g in gammas]
+    if ss.pipeline == "attention":
+        tasks = [make_task(a, lr, g, att) for a, lr, g in grid for att in ss.attention]
     else:
-        normal_replacements = replacement_timesteps
-        override_replacements = []
-    
-    # Add normal replacements as red markers (positioned at tool_wear - 5)
-    if normal_replacements:
-        normal_wear_values = [tool_wear[timesteps.index(t)] - 5 for t in normal_replacements]
-        fig.add_trace(
-            go.Scatter(
-                x=normal_replacements,
-                y=normal_wear_values,
-                name="Tool Replacement",
-                mode='markers',
-                marker=dict(
-                    size=12,
-                    color='#EF553B',  # Red
-                    symbol='diamond',
-                    opacity=0.6
-                ),
-                showlegend=True
-            ),
-            secondary_y=False
-        )
-    
-    # Add overridden replacements as blue markers (positioned at tool_wear - 5)
-    if override_replacements:
-        override_wear_values = [tool_wear[timesteps.index(t)] - 5 for t in override_replacements]
-        fig.add_trace(
-            go.Scatter(
-                x=override_replacements,
-                y=override_wear_values,
-                name="Tool-Replacements",
-                mode='markers',
-                marker=dict(
-                    size=12,
-                    color="#EF553B",  # Use 00A3CC Blue-ish for star replacement
-                    symbol='diamond',
-                    opacity=0.6
-                ),
-                showlegend=True
-            ),
-            secondary_y=False
-        )
-    
-    # Update layout
-    fig.update_xaxes(title_text="Timestep")
-    fig.update_yaxes(title_text="Tool Wear", secondary_y=False)
-    fig.update_yaxes(title_text="Action", secondary_y=True, range=[0.0, 1.5], showticklabels=False, ticks="", showgrid=False)
-    
-    # Add faint dotted vertical lines at each replacement marker
-    
-    # Normal replacements (red) - add vertical lines
-    for x in normal_replacements:
-        fig.add_shape(
-            type="line",
-            xref="x",
-            yref="paper",
-            x0=x,
-            x1=x,
-            y0=0,
-            y1=1,
-            line=dict(
-                color="rgba(239,85,59,0.1)",
-                width=0.3,
-                # dash="dot"
-            ),
-            layer="below"
-        )
-    
-    # Override replacements (blue/green) - add vertical lines
-    for x in override_replacements:
-        fig.add_shape(
-            type="line",
-            xref="x",
-            yref="paper",
-            x0=x,
-            x1=x,
-            y0=0,
-            y1=1,
-            line=dict(
-                color="rgba(0,204,150,0.2)",
-                width=1,
-                dash="dot"
-            ),
-            layer="below"
-        )
-    
-    fig.update_layout(
-        title=f"Model Evaluation: {model_name}",
-        height=500,
-        template="plotly_white",
-        plot_bgcolor='#f0f2f6',
-        hovermode='x unified'
-    )
-    fig.update_xaxes(showgrid=True, gridwidth=1, gridcolor='white')
-    fig.update_yaxes(showgrid=True, gridwidth=1, gridcolor='white', secondary_y=False)
-    
-    return fig
-
-# --- LAYOUT --- # $$$
-st.title(f'AutoRL: Auto-train Predictive Maintenance Agents') 
-st.markdown(' - V.1.7 Agent evals | 14-Feb-2026')
-
-col1, col2 = st.columns([1.7, 8.3])
-
-# --- LEFT PANEL: AGENT TRAINING & EVALUATION ---
-with col1:
-    # Tabs for different operations
-    left_tabs = st.tabs(["Configuration", "Training", "Evaluate"])
-    
-    # Configuration Tab
-    with left_tabs[0]:
-        st.subheader("Configuration")
-        
-        # MDP Type Selection
-        st.markdown("**MDP Settings**")
-        finite_horizon = st.checkbox(
-            "Finite-Horizon MDPs", 
-            value=True,
-            help="Fixed-length episodes (stops after N episodes). Uncheck for variable-length episodes."
-        )
-        
-        # Update global setting in rl_pdm
-        rl_pdm.FIXED_X_AXIS_LENGTH = finite_horizon
-        
-        # Wear Threshold Setting
-        wear_threshold = st.number_input(
-            "Wear Threshold for evaluation",
-            min_value=1,
-            value=285,
-            step=1,
-            help="Tool wear threshold for maintenance decisions"
-        )
-        
-        # Store in session state for use during training and evaluation
-        st.session_state.wear_threshold = wear_threshold
-        
-        st.markdown("---")
-        
-        # Algorithm Selection
-        st.markdown("**Algorithm Selection**")
-        all_algorithms = ['PPO', 'A2C', 'DQN', 'REINFORCE']
-        # all_algorithms = ['PPO', 'A2C', 'REINFORCE']
-        # all_algorithms = ['PPO']
-        selected_algorithms = st.multiselect(
-            "Training Algorithms",
-            options=all_algorithms,
-            default=all_algorithms,
-            help="Select which algorithms to train during AutoRL"
-        )
-        
-        # Store in session state for use during training
-        st.session_state.selected_algorithms = selected_algorithms if selected_algorithms else all_algorithms
-        
-        # st.markdown("---")
-        
-        # Attention Mechanisms Selection
-        st.markdown("**Attention Mechanisms**")
-        st.caption("Select attention variants to apply after AutoRL training")
-        
-        attention_temporal = st.checkbox(
-            "Temporal Encoding",
-            value=True,
-            help="Captures progressive tool wear over time using temporal embeddings"
-        )
-        
-        attention_multihead = st.checkbox(
-            "Multi-Head Attention",
-            value=True,
-            help="Uses 8 parallel attention heads to capture diverse feature relationships"
-        )
-        
-        attention_selfattn = st.checkbox(
-            "Self-Attention",
-            value=True,
-            help="Transformer-style self-attention with layer normalization"
-        )
-
-        # attention_self_tam = st.checkbox(
-        #     "Self-Attention TAM",
-        #     value=True,
-        #     help="Self-attention over a 10% temporal window of the episode"
-        # )
-
-        # attention_multihead_tam = st.checkbox(
-        #     "Multi-Head TAM",
-        #     value=True,
-        #     help="Multi-head attention over a 10% temporal window of the episode"
-        # )
-        
-        # attention_hybrid = st.checkbox(
-        #     "Hybrid (Temporal + Multi-Head)",
-        #     value=True,
-        #     help="Combines temporal encoding with multi-head attention for best performance"
-        # )
-        
-        attention_nadaraya = st.checkbox(
-            "Nadaraya-Watson",
-            value=True,
-            help="Non-parametric kernel-based attention for smooth local feature aggregation"
-        )
-        
-        # Store attention options in session state
-        # Mapping from UI names to backend names
-        st.session_state.attention_mapping = {
-            'NadarayaWatson': 'NW',
-            'Temporal': 'Temporal',
-            'MultiHead': 'MultiHead',
-            'SelfAttn': 'SelfAttn',
-            'SelfTAM': 'Self_TAM',
-            'MultiHeadTAM': 'MultiHead_TAM',
-            'Hybrid': 'Hybrid'
-        }
-        st.session_state.attention_options = {
-            'Temporal': attention_temporal,
-            'MultiHead': attention_multihead,
-            'SelfAttn': attention_selfattn,
-            # 'SelfTAM': attention_self_tam,
-            # 'MultiHeadTAM': attention_multihead_tam,
-            # 'Hybrid': attention_hybrid,
-            'NadarayaWatson': attention_nadaraya
-        }
-        
-        # Count selected attention mechanisms
-        selected_attention = [k for k, v in st.session_state.attention_options.items() if v]
-        
-        # st.markdown("---")
-        
-        # Display current configuration
-        st.markdown("**Current Settings:**")
-        attention_summary = ', '.join(selected_attention) if selected_attention else 'None'
-        st.info(f"MDP Type: {'Finite-Horizon' if finite_horizon else 'Infinite-Horizon'}\n\n"
-                f"Wear Threshold: {wear_threshold}\n\n"
-                f"Algorithms: {', '.join(st.session_state.selected_algorithms)}\n\n"
-                f"Attention: {attention_summary}")
-    
-    # Training Tab
-    with left_tabs[1]:
-        st.subheader("Agent Training")
-        
-        # File Loader
-        uploaded_file = st.file_uploader("Upload Sensor Data (CSV)", type="csv")
-        
-        # Params
-        episodes = st.number_input("Episodes", min_value=1, value=100, step=20)
-        
-        # Hyperparams Input
-        st.subheader("Hyperparameters")
-        lr_input = st.text_input("Learning Rates α", "0.0005")
-        gamma_input = st.text_input("Discount Factor (Gamma) γ", "0.99")
-        
-        # Parse inputs
-        try:
-            lrs = [float(x.strip()) for x in lr_input.split(",")]
-        except:
-            lrs = [0.0005]
-            
-        try:
-            gammas = [float(x.strip()) for x in gamma_input.split(",")]
-        except:
-            gammas = [0.99]
-        
-        # AutoRL Button
-        st.subheader("AutoRL pipeline")
-        apply_attention = st.button("  ✨  AutoRL  ")
-        st.subheader("Isolated pipeline")
-        start_training = st.button("Base Agents")
-        train_attention_only = st.button("Attention Mechanisms")
-        
-        
-        # st.markdown("---")
-        st.subheader("Model comparison")
-        compare_btn = st.button("Compare Trained Models")
-    
-    # Evaluate Tab
-    with left_tabs[2]:
-        # st.subheader("Results & Evaluation")
-        # st.markdown("---")
-        st.subheader("Evaluate Model")
-        
-        # Get list of folders in the current directory
-        base_dir = "."
-        folder_list = [d for d in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, d)) and not d.startswith('.')]
-        
-        # Determine the initial index for the selectbox - default to "models" if present 
-        default_index = folder_list.index("models") if "models" in folder_list else 0
-
-        # Add a dropdown to select the models folder path
-        models_dir = st.selectbox("Select Models Folder", folder_list, index=default_index)
-
-        # Get available models
-        available_models = rl_pdm.get_available_models(models_dir)
-        
-        if available_models:
-            selected_model = st.selectbox("Select Model", available_models)
-            
-            # File uploader for test data
-            test_file = st.file_uploader("Upload Test Data (CSV)", type="csv", key="test_data")
-            
-            if test_file is not None:
-                # Save test file
-                test_file_path = save_uploaded_file(test_file)
-                
-                if st.button("Evaluate Model"):
-                    st.info(f"Evaluating {selected_model}...")
-                    
-                    try:
-                        # Run adjusted evaluation
-                        model_path = os.path.join(models_dir, selected_model)
-                        wear_threshold_val = st.session_state.get('wear_threshold', 285)
-                        eval_results = rl_pdm.evaluate_trained_model(model_path, test_file_path, wear_threshold=wear_threshold_val, seed=42)
-                        
-                        # Check for feature mismatch error
-                        if isinstance(eval_results, dict) and eval_results.get('error') == True:
-                            if eval_results.get('type') == 'feature_mismatch':
-                                st.error(eval_results.get('message'))
-                                st.info(f"**Model Details:** Trained on {eval_results.get('machine_family')}")
-                                # Store error in session state for display in right panel
-                                st.session_state.eval_error = eval_results
-                                st.session_state.eval_error_time = datetime.now()
-                        else:
-                            # Clear any previous errors
-                            st.session_state.eval_error = None
-                            # Store in session state for plotting
-                            st.session_state.eval_results = eval_results
-                            st.session_state.eval_model_name = selected_model
-                            st.session_state.eval_file_name = test_file.name  # Store test file name
-                            st.toast("✅ Evaluation complete!", icon="✅")
-                        
-                    except Exception as e:
-                        st.error(f"Error evaluating model: {str(e)}")
-        else:
-            st.warning("No trained models available. Run 'AutoRL - Auto train' first to generate models.")
-        
-        
-    
-# --- RIGHT PANE: MONITORING ---
-with col2:
-    # Improved sticky tabs CSS (target Streamlit's tab bar more robustly)
-    st.markdown("""
-    <style>
-    /* Make the tab bar sticky at the top of the right pane */
-    div[data-testid="stTabs"] > div:first-child {
-        position: sticky;
-        top: 0;
-        z-index: 100;
-        background: #1E1E2E;
-        border-bottom: 1px solid #333;
+        tasks = [make_task(a, lr, g) for a, lr, g in grid]
+        ss.results, ss.colors = [], {}
+    ss.run = {
+        "state": "running",
+        "pipeline": ss.pipeline,
+        "data": dict(ss.train_data),
+        "timesteps": int(ss.timesteps),
+        "use_age": bool(ss.use_age),
+        "threshold": float(ss.threshold),
+        "attention": list(ss.attention),
+        "tasks": tasks,
+        "best": None,
+        "first_result": len(ss.results),
     }
-    </style>
-    """, unsafe_allow_html=True)
 
-    # Initialize session state for results if not exists
-    if 'training_results' not in st.session_state:
-        st.session_state.training_results = []
-    if 'eval_results' not in st.session_state:
-        st.session_state.eval_results = None
-    if 'eval_error' not in st.session_state:
-        st.session_state.eval_error = None
-    if 'eval_error_time' not in st.session_state:
-        st.session_state.eval_error_time = None
 
-    right_tabs = st.tabs(["Training Panel", "Model Comparison Panel", "Evaluation Panel"])
+def stop_run():
+    if ss.run and ss.run["state"] == "running":
+        ss.run["state"] = "stopped"
+        for task in ss.run["tasks"]:
+            if task["status"] == "Training":
+                task["status"] = "Waiting"
 
-    # TRAINING TAB
-    with right_tabs[0]:
-        # All right-panel content now lives INSIDE the tab!
-        plot_placeholder = st.empty()
-        logs_placeholder = st.empty()
-        
-        # Welcome Screen (First Load)  redish #e05c58; orangeish #e07358, #eb8b50 blueish #38b4c9, #60a8a3
-        if uploaded_file is None:
-            st.markdown("""
-            <div style="text-align: center; margin-top: 50px;">
-                <span style="font-size: 80px; font-weight: bold; color: #eb8b50; display: block; margin-bottom: 20px;">
-                    AutoRL ✨
-                </span>
-                <hr style="
-                    width: 60%; 
-                    margin: 0 auto 30px auto; 
-                    border: 0; 
-                    border-top: 6px solid #808080; 
-                    opacity: 0.3;
-                ">
-                <ul style="
-                    display: inline-block; 
-                    text-align: left; 
-                    font-size: 20px;
-                    color: #60a8a3; 
-                    opacity: 0.8; 
-                    line-height: 1.8;
-                    margin-top: 0;
-                ">
-                    <li>Automated Reinforcement Learning framework for Predictive Maintenance</li>
-                    <li>Run automated pipleline with various combinations and let the framework automatically pick the best model</li>
-                    <li><b>Base algorithms</b>: PPO, A2C, DQN and REINFORCE</li>
-                    <li><b>Attention Mechanisms</b>: Temporal, Self-Attention, Multi-Head attention and Nadaraya-Watson attention</li>
-                    <li><b>Hyperparameters</b>: Learning-rate (α), Discount Factor Gamma (γ) and Epochs (Planned: Hidden-layers, Hidden-units, etc.)</li>
-                    <li><b>Multi-data handling</b>: Can train agents to handles both IEEE and SIT in-house collected data</li>
-                    <li><b>Visualization</b>: Live training, evaluation and agent performance comparison</li>
-                </ul>
-            </div>
-            """, unsafe_allow_html=True)
 
-        # Sensor plot logic (inside tab)
-        # Check for uploaded file in UI (re-check state or handle it)
-        if 'show_sensor_plot' not in st.session_state:
-            st.session_state.show_sensor_plot = True
-        if 'last_uploaded_file' not in st.session_state:
-            st.session_state.last_uploaded_file = None
-        if 'sensor_fig' not in st.session_state:
-            st.session_state.sensor_fig = None
+def resume_run():
+    ss.run["state"] = "running"
 
-        if 'uploaded_file' in locals() and uploaded_file is not None:
-            # Check if it's a new file
-            if st.session_state.last_uploaded_file != uploaded_file.name:
-                st.session_state.show_sensor_plot = True
-                st.session_state.last_uploaded_file = uploaded_file.name
-                # Extract base filename (without path and .csv extension)
-                base_filename = uploaded_file.name.replace('.csv', '').replace('.CSV', '')
-                st.session_state.data_filename = base_filename
-                # Store the sensor figure for later display in Training Logs
-                if 'sensor_fig' not in st.session_state:
-                    st.session_state.sensor_fig = None
 
-            path = save_uploaded_file(uploaded_file)
-            if path and st.session_state.show_sensor_plot:
-                wear_threshold = st.session_state.get('wear_threshold', 285)
-                fig_sensor = rl_pdm.plot_sensor_data(path, wear_threshold=wear_threshold)
-                if fig_sensor:
-                    fig_sensor.update_layout(title_text=f"Sensor Data Overview: {uploaded_file.name}")
-                    st.session_state.sensor_fig = fig_sensor  # Store for later
-                    # Display sensor plot in collapsible section (collapsed by default)
-                    with st.expander("📊 Sensor Data Overview", expanded=False):
-                        st.plotly_chart(fig_sensor, use_container_width=True, key="sensor_plot_training")
+def is_running():
+    return bool(ss.run and ss.run["state"] == "running")
 
-        # st.subheader("Live Training Plots")
-        
-        if start_training:
-            if uploaded_file is None:
-                st.error("Please upload a CSV file first.")
-            else:
-                # Hide sensor plot when training starts
-                st.session_state.show_sensor_plot = False
-                
-                # Save file
-                data_path = save_uploaded_file(uploaded_file)
-                
-                # Prepare UI containers for live plots
-                # We want 4 plots
-                # We will use Plotly for nice updates
-                
-                def ui_callback(combo_name, metrics):
-                    filename = st.session_state.get('data_filename', 'Unknown')
-                    # Note: T_ss and sigma_ss will be added after training completes
-                    fig = plot_4_panel(metrics, f"Training: {combo_name}", data_filename=filename)
-                    plot_placeholder.plotly_chart(fig, use_container_width=True)
 
-                # Run Training
-                # Update Globals in rl_pdm (Hack, but effective)
-                rl_pdm.EPISODES = episodes
-                rl_pdm.WEAR_THRESHOLD = st.session_state.get('wear_threshold', 285)
-                
-                # Generate Task List
-                task_list = []
-                # Use selected algorithms from Configuration tab
-                algo_names = st.session_state.get('selected_algorithms', ['PPO', 'A2C', 'DQN', 'REINFORCE'])
-                for algo in algo_names:
-                    for lr in lrs:
-                        for gm in gammas:
-                            task_list.append({'algo': algo, 'lr': lr, 'gamma': gm, 'status': 'Pending'})
-                
-                # Status Container (moved below plots)
-                status_container = st.empty()
-                
-                def render_status():
-                    content = "**Training Queue:**\n\n"
-                    for i, t in enumerate(task_list):
-                        icon = "⏳"
-                        if t['status'] == 'Running': icon = "🔄"
-                        elif t['status'] == 'Done': icon = "✅"
-                        elif t['status'] == 'Error': icon = "❌"
-                        
-                        content += f"{icon} **{t['algo']}** (LR={t['lr']}, γ={t['gamma']})\n\n"
-                    status_container.markdown(content)
-                
-                # Initialize status (will show below plots during training)
-                results = []
-                st.session_state.training_results = [] # Clear previous results
-                
-                # Loop through tasks
-                for i, task in enumerate(task_list):
-                    # Update Status
-                    task_list[i]['status'] = 'Running'
-                    render_status()
-                    
-                    # Train
-                    data_filename = st.session_state.get('data_filename', None)
-                    res = rl_pdm.train_single_model(data_path, task['algo'], task['lr'], task['gamma'], ui_callback, data_filename=data_filename)
-                    results.append(res)
-                    st.session_state.training_results.append(res) # Append incrementally
-                    
-                    # Update Status
-                    if 'error' in res:
-                         task_list[i]['status'] = 'Error'
-                    else:
-                         task_list[i]['status'] = 'Done'
-                    render_status()
-                
-                st.toast("✅ All Training Complete!", icon="✅")
-                
-                # Check for errors
-                valid_results = [r for r in st.session_state.training_results if 'error' not in r]
-                errors = [r for r in st.session_state.training_results if 'error' in r]
-                
-                if errors:
-                    st.warning(f"Encountered errors in {len(errors)} runs.")
-                    for err in errors:
-                        with st.expander(f"Error for {err['Agent']} (LR={err['LR']}, G={err['Gamma']})"):
-                            st.error(err['error'])
-                            st.code(err.get('traceback', ''))
+def good_results(results=None):
+    return [r for r in (ss.results if results is None else results) if "error" not in r]
 
-        # --- PERSISTENT PLOTS (History) ---
-        if st.session_state.training_results:
-            st.subheader("Training History")
-            # We can either show small plots for all, or just the last few.
-            # Let's show all in an expander, or a grid.
-        
-        # Grid layout for plots
-        cols = st.columns(2)
-        for i, res in enumerate(st.session_state.training_results):
-            if 'error' not in res:
-                with cols[i % 2]:
-                    title = f"{res['Agent']} (Score: {res['Weighted Score']:.3f} | R={res['Avg Reward']:.1f}, LR={res['LR']:.3f}, Gamma={res['Gamma']:.3f})"
-                    with st.expander(title, expanded=False):
-                        # Re-generate plot with steady state metrics
-                        filename = st.session_state.get('data_filename', 'Unknown')
-                        t_ss = res.get('T_ss', None)
-                        sigma_ss = res.get('Sigma_ss', None)
-                        fig = plot_4_panel(res['full_metrics'], title, height=400, data_filename=filename, t_ss=t_ss, sigma_ss=sigma_ss)
-                        st.plotly_chart(fig, use_container_width=True, key=f"training_history_{i}_{res['Agent']}_{res['LR']}_{res['Gamma']}")
 
-    # --- TRAIN ATTENTION MODELS ONLY (Independent of AutoRL) ---
-    if 'train_attention_only' in locals() and train_attention_only:
-        # Check if sensor data is available
-        if not os.path.exists("temp_sensor_data.csv"):
-            st.error("Please upload sensor data first in the Training tab.")
-        else:
-            # Check if any attention mechanisms are selected
-            selected_attention = st.session_state.get('attention_options', {})
-            enabled_attention = [k for k, v in selected_attention.items() if v]
-            
-            if not enabled_attention:
-                st.warning("Please select at least one attention mechanism in the Configuration tab.")
-            else:
-                st.info(f"🎯 Training {len(enabled_attention)} Attention Mechanism(s) directly on sensor data")
-                st.caption(f"Selected: {', '.join(enabled_attention)}")
-                
-                # Prepare UI Callback
-                plot_placeholder = st.empty()
-                def ui_callback_att_only(combo_name, metrics):
-                    filename = st.session_state.get('data_filename', 'Unknown')
-                    fig = plot_4_panel(metrics, f"Training: {combo_name}", data_filename=filename)
-                    plot_placeholder.plotly_chart(fig, use_container_width=True)
-                
-                # Set global parameters
-                rl_pdm.EPISODES = episodes 
-                rl_pdm.WEAR_THRESHOLD = st.session_state.get('wear_threshold', 285)
-                
-                # Build attention training tasks
-                att_only_tasks = []
-                algo_names = st.session_state.get('selected_algorithms', ['PPO', 'A2C', 'REINFORCE'])
-                attention_mapping = st.session_state.get('attention_mapping', {})
-                for algo in algo_names:
-                    for lr in lrs:
-                        for gm in gammas:
-                            for att_type in enabled_attention:
-                                # Map UI name to backend name (e.g., 'NadarayaWatson' -> 'NW')
-                                backend_att_type = attention_mapping.get(att_type, att_type)
-                                att_only_tasks.append({
-                                    'algo': algo,
-                                    'lr': lr,
-                                    'gamma': gm,
-                                    'att': att_type,  # UI display name
-                                    'att_backend': backend_att_type,  # Backend name
-                                    'status': 'Pending'
-                                })
-                
-                status_container_att_only = st.empty()
-                def render_att_only_status():
-                    content = "**Training Queue:**\n\n"
-                    for t in att_only_tasks:
-                        icon = "⏳"
-                        if t['status'] == 'Running': icon = "🔄"
-                        elif t['status'] == 'Done': icon = "✅"
-                        elif t['status'] == 'Error': icon = "❌"
-                        
-                        content += f"{icon} **{t['algo']} ({t['att']})** (LR={t['lr']}, γ={t['gamma']})\n\n"
-                    status_container_att_only.markdown(content)
-                
-                render_att_only_status()
-                
-                data_path = "temp_sensor_data.csv"
-                data_filename = st.session_state.get('data_filename', None)
-                
-                for i, t in enumerate(att_only_tasks):
-                    att_only_tasks[i]['status'] = 'Running'
-                    render_att_only_status()
-                    
-                    # Train with attention (map UI name to backend name)
-                    backend_att_type = t.get('att_backend', t['att'])
-                    res = rl_pdm.train_single_model(
-                        data_path,
-                        t['algo'],
-                        t['lr'],
-                        t['gamma'],
-                        ui_callback_att_only,
-                        attention_type=backend_att_type,
-                        data_filename=data_filename
-                    )
-                    st.session_state.training_results.append(res)
-                    
-                    if 'error' in res:
-                        att_only_tasks[i]['status'] = 'Error'
-                        st.error(f"Error: {res['error']}")
-                    else:
-                        att_only_tasks[i]['status'] = 'Done'
-                    
-                    render_att_only_status()
-                
-                st.toast("✅ Attention Model Training Complete!", icon="✅")
-                st.rerun()
+def result_name(result):
+    return f"{result['Label']} (α {result['LR']:g}, γ {result['Gamma']:g})"
 
-    # --- ATTENTION STEP --- Training Handler (Outside start_training block to survive rerun)
-    # --- ATTENTION STEP --- Training Handler (Outside start_training block to survive rerun)
-    if 'apply_attention' in locals() and apply_attention:
-        # Check if file uploaded
-        if uploaded_file is None:
-            st.error("Please upload a CSV file first in the Training tab.")
-        else:
-            # Check if any attention mechanisms are selected
-            selected_attention = st.session_state.get('attention_options', {})
-            enabled_attention = [k for k, v in selected_attention.items() if v]
-            
-            if not enabled_attention:
-                st.warning("Please select at least one attention mechanism in the Configuration tab.")
-            else:
-                # --- PHASE 1: BASE AGENT TRAINING ---
-                st.subheader("Phase 1: Training Base Agents")
-                
-                # specific containers for this run
-                phase1_container = st.container()
-                phase1_status = st.empty()
-                
-                # Save file
-                data_path = save_uploaded_file(uploaded_file)
-                base_filename = st.session_state.get('data_filename', 'Unknown')
-                
-                # Clear previous results for a fresh start
-                st.session_state.training_results = []
-                
-                # Set Globals
-                rl_pdm.EPISODES = episodes
-                rl_pdm.WEAR_THRESHOLD = st.session_state.get('wear_threshold', 285)
-                
-                # Generate Base Tasks
-                base_tasks = []
-                algo_names = st.session_state.get('selected_algorithms', ['PPO', 'A2C', 'DQN', 'REINFORCE'])
-                for algo in algo_names:
-                    for lr in lrs:
-                        for gm in gammas:
-                            base_tasks.append({'algo': algo, 'lr': lr, 'gamma': gm, 'status': 'Pending'})
-                
-                # Define Callback
-                def ui_callback_phase1(combo_name, metrics):
-                    fig = plot_4_panel(metrics, f"Training: {combo_name}", data_filename=base_filename)
-                    # We can use the main placeholder or a specific one
-                    plot_placeholder.plotly_chart(fig, use_container_width=True)
-                
-                # Render Status
-                def render_phase1_status():
-                    content = "**Phase 1 Queue:**\n\n"
-                    for t in base_tasks:
-                        icon = "⏳"
-                        if t['status'] == 'Running': icon = "🔄"
-                        elif t['status'] == 'Done': icon = "✅"
-                        elif t['status'] == 'Error': icon = "❌"
-                        content += f"{icon} **{t['algo']}** (LR={t['lr']}, γ={t['gamma']})\n\n"
-                    phase1_status.markdown(content)
-                
-                # Run Phase 1
-                for i, task in enumerate(base_tasks):
-                    task['status'] = 'Running'
-                    render_phase1_status()
-                    
-                    res = rl_pdm.train_single_model(
-                        data_path, task['algo'], task['lr'], task['gamma'], 
-                        ui_callback_phase1, data_filename=base_filename
-                    )
-                    st.session_state.training_results.append(res)
-                    
-                    if 'error' in res:
-                        task['status'] = 'Error'
-                    else:
-                        task['status'] = 'Done'
-                    render_phase1_status()
-                    
-                st.success("Phase 1 Complete!")
-                
-                # --- PHASE 2: SELECT BEST AGENT ---
-                # Find Best Agent from results
-                valid_results = [r for r in st.session_state.training_results if 'error' not in r]
-                best_agent = None
-                
-                if not valid_results:
-                    st.error("No valid base agents trained. Cannot proceed to attention.")
-                else:
-                    # Select best based on Weighted Score (or Avg Reward if desired)
-                    # Using Weighted Score as it is the primary metric
-                    best_agent = max(valid_results, key=lambda x: x.get('Weighted Score', -float('inf')))
-                    
-                    st.info(f"Phase 2: Best Agent Selected: **{best_agent['Agent']}** (Score: {best_agent['Weighted Score']:.3f})")
-                    
-                    # --- PHASE 3: APPLY ATTENTION ---
-                    st.subheader(f"Phase 3: Applying Attention to {best_agent['Agent']}")
-                    phase3_status = st.empty()
-                    
-                    st.caption(f"Selected Mechanisms: {', '.join(enabled_attention)}")
-                    
-                    # Define Attention Tasks
-                    att_tasks = []
-                    attention_mapping = st.session_state.get('attention_mapping', {})
-                    for att_type in enabled_attention:
-                        # Map UI name to backend name (e.g., 'NadarayaWatson' -> 'NW')
-                        backend_att_type = attention_mapping.get(att_type, att_type)
-                        att_tasks.append({
-                            'algo': best_agent['Agent'], 
-                            'lr': best_agent['LR'], 
-                            'gamma': best_agent['Gamma'], 
-                            'att': att_type,  # UI display name
-                            'att_backend': backend_att_type,  # Backend name
-                            'status': 'Pending'
-                        })
-                    
-                    def render_att_status():
-                        content = "**Attention Queue:**\n\n"
-                        for t in att_tasks:
-                            icon = "⏳"
-                            if t['status'] == 'Running': icon = "🔄"
-                            elif t['status'] == 'Done': icon = "✅"
-                            elif t['status'] == 'Error': icon = "❌"
-                            content += f"{icon} **{t['algo']} ({t['att']})**\n\n"
-                        phase3_status.markdown(content)
-                        
-                    # Run Phase 3
-                    for i, t in enumerate(att_tasks):
-                        t['status'] = 'Running'
-                        render_att_status()
-                        
-                        # Clean Algo Name (remove any existing suffix if present, though base shouldn't have one)
-                        algo_base = t['algo'].split(' ')[0]
-                        
-                        # Map UI name to backend name
-                        backend_att_type = t.get('att_backend', t['att'])
-                        res = rl_pdm.train_single_model(
-                            data_path, 
-                            algo_base, 
-                            t['lr'], 
-                            t['gamma'], 
-                            ui_callback_phase1, # Reuse callback
-                            attention_type=backend_att_type,
-                            data_filename=base_filename
-                        )
-                        st.session_state.training_results.append(res)
-                        
-                        if 'error' in res:
-                            t['status'] = 'Error'
-                            st.error(f"Error training {t['algo']} ({t['att']}): {res['error']}")
-                        else:
-                            t['status'] = 'Done'
-                        render_att_status()
-                    
-                    st.toast("✅ Full AutoRL Pipeline Complete!", icon="🚀")
-                    st.balloons()
-                    # Optional: Rerun to refresh the Comparison Tab with all results
-                    # time.sleep(1)
-                    st.rerun()
 
-    # COMPARISON TAB
-    with right_tabs[1]:
-        # Show Comparison
-        if st.session_state.training_results:
-            # st.markdown("---")
-            # Toggle State for comparison
-            if 'show_comparison' not in st.session_state:
-                st.session_state.show_comparison = False
-            
-            if compare_btn:
-                st.session_state.show_comparison = True # Activate
-            
-            if st.session_state.show_comparison:
-                st.subheader("Training Logs & Comparison")
-            
-            # Show sensor plot in collapsed section at top
-            if st.session_state.get('sensor_fig'):
-                with st.expander("📊 Sensor Data Overview", expanded=False):
-                    st.plotly_chart(st.session_state.sensor_fig, use_container_width=True, key="sensor_plot_comparison")
-            
-            valid_results = [r for r in st.session_state.training_results if 'error' not in r]
-            
-            if valid_results:
-                df_res = pd.DataFrame(valid_results)
-                
-                # Display Table
-                def highlight_custom(data):
-                    is_max = data == data.max()
-                    is_min = data == data.min()
-                    styles = []
-                    for v in data.index:
-                        if data.name in ['Avg Reward', 'Weighted Score']:
-                            styles.append('background-color: rgba(93, 172, 119, 0.8)' if is_max[v] else '') # 181, 221, 183 original RGB (76, 175, 80, 0.4)
-                        elif data.name in ['Avg Violations', 'Avg Replacements', 'Avg Wear Margin', 'T_ss', 'Sigma_ss']:
-                            styles.append('background-color: rgba(93, 172, 119, 0.8)' if is_min[v] else '')
-                        else:
-                            styles.append('')
-                    return styles
-                
-                # Highlight Logic Wrapper
-                st.dataframe(
-                    df_res[['Agent', 'LR', 'Gamma', 'Avg Wear Margin', 'Avg Reward', 'Avg Violations', 'Avg Replacements', 'T_ss', 'Sigma_ss', 'Weighted Score']]
-                    .style
-                    .apply(highlight_custom, axis=0)
-                    .format("{:.3f}", subset=['LR', 'Gamma', 'Avg Wear Margin', 'Avg Reward', 'Avg Violations', 'Avg Replacements', 'T_ss', 'Sigma_ss', 'Weighted Score'])
-                    .set_properties(**{'text-align': 'right'})
-                    .set_table_styles([
-                        dict(selector="th", props=[("text-align", "right")])
-                    ])
-                )
-                
-                # --- SAVE RESULTS BUTTON ---
-                if st.button("Save Results"):
-                    excel_file = "Model_Training_Results.xlsx"
-                    
-                    # Prepare data for export
-                    export_data = []
-                    
-                    # Determine next ID
-                    start_id = 0
-                    if os.path.exists(excel_file):
-                        try:
-                            existing_df = pd.read_excel(excel_file)
-                            if 'ID' in existing_df.columns and not existing_df.empty:
-                                start_id = existing_df['ID'].max() + 1
-                        except Exception as e:
-                            st.warning(f"Could not read existing file for ID increment: {e}")
+def add_attention_phase(run):
+    """AutoRL phase 2: attention variants of the best base agent."""
+    base = good_results(ss.results[run["first_result"]:])
+    if run["pipeline"] != "autorl" or run["best"] or not base or not run["attention"]:
+        return
+    best = max(base, key=lambda r: r["Weighted Score"])
+    run["best"] = result_name(best)
+    run["tasks"] += [make_task(best["Agent"], best["LR"], best["Gamma"], att) for att in run["attention"]]
 
-                    current_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    data_filename = st.session_state.get('data_filename', 'Unknown')
-                    
-                    for i, res in enumerate(valid_results):
-                        # Infer finite horizon
-                        # We don't strictly track FH vs Infinite in 'res' right now other than context
-                        # But typically AutoRL uses Finite Horizon (FH) if configured.
-                        # We'll default to 'FH' for now as per AutoRL context, or check params if available.
-                        # Assuming FH based on standard usage here.
-                        horizon_type = "FH" 
-                        
-                        row = {
-                            'ID': start_id + i,
-                            'Date': current_date,
-                            'Agent': res.get('Agent', 'Unknown'),
-                            'Training data': data_filename,
-                            'Episodes': rl_pdm.EPISODES, # Use global or retrieve if stored in res
-                            'Finite Horizon': horizon_type, 
-                            'LR': res.get('LR'),
-                            'Gamma': res.get('Gamma'),
-                            'Avg Wear Margin': res.get('Avg Wear Margin'),
-                            'Avg Reward': res.get('Avg Reward'),
-                            'Avg Violations': res.get('Avg Violations'),
-                            'Avg Replacements': res.get('Avg Replacements'),
-                            'T_ss': res.get('T_ss', 0),
-                            'Sigma_ss': res.get('Sigma_ss', 0),
-                            'Weighted Score': res.get('Weighted Score'),
-                            'Model file name': res.get('model_filename', '')
-                        }
-                        export_data.append(row)
-                    
-                    if export_data:
-                        new_df = pd.DataFrame(export_data)
-                        
-                        try:
-                            if os.path.exists(excel_file):
-                                # Append to existing
-                                # openpyxl is needed for reading/writing xlsx
-                                with pd.ExcelWriter(excel_file, engine='openpyxl', mode='a', if_sheet_exists='overlay') as writer:
-                                    # Load existing to find length? 
-                                    # Pandas 'overlay' mode might strictly overlay. 
-                                    # Safe bet: Read all, concat, write all. 'a' mode in pandas is tricky with overlay.
-                                    # Let's simple-path it: Read, Concat, Write.
-                                    pass # Logic handled below
-                                
-                                existing_df = pd.read_excel(excel_file)
-                                final_df = pd.concat([existing_df, new_df], ignore_index=True)
-                                final_df.to_excel(excel_file, index=False)
-                            else:
-                                new_df.to_excel(excel_file, index=False)
-                            
-                            st.success(f"✅ Results saved to **{excel_file}** ({len(export_data)} rows added).")
-                        except Exception as e:
-                            st.error(f"Error saving to Excel: {e}")
-                    else:
-                        st.warning("No data to save.")
 
-                # --- BEST AGENT COMPARISON ---
-                st.markdown("---")
-                st.subheader("Best Agent Comparison")
-                
-                # Get best agents for comparison
-                best_agents_info = rl_pdm.get_best_agents_for_comparison(valid_results)
-                best_plain = best_agents_info['best_plain']
-                best_attention = best_agents_info['best_attention']
-                show_comparison = best_agents_info['show_comparison']
-                
-                if best_plain or best_attention:
-                    # Determine what to display
-                    if show_comparison and best_plain and best_attention:
-                        # Show both superimposed
-                        st.info(f"📊 Comparing: **{best_plain['Agent']}** vs **{best_attention['Agent']}**")
-                        
-                        # Create superimposed 4-panel plot
-                        fig_best = make_subplots(
-                            rows=2, cols=2, 
-                            subplot_titles=("Avg Reward", "Wear Margin", "Violation Rate", "Replacement Rate")
-                        )
-                        
-                        # Plain agent - solid lines, blue
-                        plain_metrics = best_plain['full_metrics']
-                        plain_color = '#636EFA'
-                        
-                        # Reward
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(plain_metrics['rewards'], max(10, int(len(plain_metrics['rewards']) * 0.1))),
-                            name=f"{best_plain['Agent']} (Plain)",
-                            line=dict(color=plain_color, width=3),
-                            showlegend=True
-                        ), row=1, col=1)
-                        
-                        # Margin
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(plain_metrics['margins'], max(10, int(len(plain_metrics['margins']) * 0.1))),
-                            name=f"{best_plain['Agent']} (Plain)",
-                            line=dict(color=plain_color, width=3),
-                            showlegend=False
-                        ), row=1, col=2)
-                        
-                        # Violations
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(plain_metrics['violations'], max(10, int(len(plain_metrics['violations']) * 0.1))),
-                            name=f"{best_plain['Agent']} (Plain)",
-                            line=dict(color=plain_color, width=3),
-                            showlegend=False
-                        ), row=2, col=1)
-                        
-                        # Replacements
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(plain_metrics['replacements'], max(10, int(len(plain_metrics['replacements']) * 0.1))),
-                            name=f"{best_plain['Agent']} (Plain)",
-                            line=dict(color=plain_color, width=3),
-                            showlegend=False
-                        ), row=2, col=2)
-                        
-                        # Attention agent - dashed lines, orange
-                        att_metrics = best_attention['full_metrics']
-                        att_color = '#FF6692'
-                        
-                        # Reward
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(att_metrics['rewards'], max(10, int(len(att_metrics['rewards']) * 0.1))),
-                            name=f"{best_attention['Agent']} (Attention)",
-                            line=dict(color=att_color, width=3, dash='dash'),
-                            showlegend=True
-                        ), row=1, col=1)
-                        
-                        # Margin
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(att_metrics['margins'], max(10, int(len(att_metrics['margins']) * 0.1))),
-                            name=f"{best_attention['Agent']} (Attention)",
-                            line=dict(color=att_color, width=3, dash='dash'),
-                            showlegend=False
-                        ), row=1, col=2)
-                        
-                        # Violations
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(att_metrics['violations'], max(10, int(len(att_metrics['violations']) * 0.1))),
-                            name=f"{best_attention['Agent']} (Attention)",
-                            line=dict(color=att_color, width=3, dash='dash'),
-                            showlegend=False
-                        ), row=2, col=1)
-                        
-                        # Replacements
-                        fig_best.add_trace(go.Scatter(
-                            y=smooth_data(att_metrics['replacements'], max(10, int(len(att_metrics['replacements']) * 0.1))),
-                            name=f"{best_attention['Agent']} (Attention)",
-                            line=dict(color=att_color, width=3, dash='dash'),
-                            showlegend=False
-                        ), row=2, col=2)
-                        
-                        # Update layout
-                        fig_best.update_layout(
-                            title_text=f"Best Plain vs Best Attention: {best_plain['Agent']} vs {best_attention['Agent']}",
-                            height=600,
-                            template="plotly_white",
-                            showlegend=True,
-                            legend=dict(x=0.5, y=-0.15, xanchor='center', orientation='h')
-                        )
-                        
-                        st.plotly_chart(fig_best, use_container_width=True, key="best_agent_comparison")
-                        
-                        # Show comparison metrics
-                        col1, col2 = st.columns(2)
-                        with col1:
-                            st.metric(
-                                label="Best Plain",
-                                value=best_plain['Agent'],
-                                delta=f"Score: {best_plain['Weighted Score']:.3f}"
-                            )
-                        with col2:
-                            delta = best_attention['Weighted Score'] - best_plain['Weighted Score']
-                            st.metric(
-                                label="Best Attention",
-                                value=best_attention['Agent'],
-                                delta=f"Score: {best_attention['Weighted Score']:.3f} ({delta:+.3f})"
-                            )
-                    
-                    elif best_plain and not best_attention:
-                        # Only plain agent exists
-                        st.success(f"✅ Best Agent: **{best_plain['Agent']}** (No attention agents trained yet)")
-                        
-                        # Show single agent plot
-                        plain_metrics = best_plain['full_metrics']
-                        filename = st.session_state.get('data_filename', 'Unknown')
-                        t_ss = best_plain.get('T_ss', None)
-                        sigma_ss = best_plain.get('Sigma_ss', None)
-                        fig_single = plot_4_panel(plain_metrics, f"Best Agent: {best_plain['Agent']}", 
-                                                 data_filename=filename, t_ss=t_ss, sigma_ss=sigma_ss)
-                        st.plotly_chart(fig_single, use_container_width=True, key="best_plain_single")
-                    
-                    elif best_attention and not show_comparison:
-                        # Attention exists but plain is better - show only plain
-                        st.success(f"✅ Best Agent: **{best_plain['Agent']}** (Plain agent outperforms all attention mechanisms)")
-                        st.caption(f"Best attention was: {best_attention['Agent']} (Score: {best_attention['Weighted Score']:.3f})")
-                        
-                        # Show only plain agent plot
-                        plain_metrics = best_plain['full_metrics']
-                        filename = st.session_state.get('data_filename', 'Unknown')
-                        t_ss = best_plain.get('T_ss', None)
-                        sigma_ss = best_plain.get('Sigma_ss', None)
-                        fig_single = plot_4_panel(plain_metrics, f"Best Agent: {best_plain['Agent']}", 
-                                                 data_filename=filename, t_ss=t_ss, sigma_ss=sigma_ss)
-                        st.plotly_chart(fig_single, use_container_width=True, key="best_plain_outperforms")
-                
-                # --- MULTI-SELECT COMPARISON (Original) ---
-                st.markdown("---")
-                st.subheader("Custom Agent Comparison")
-                
-                # Superimposed Plots
-                # Create a unique ID for each run
-                df_res['ID'] = df_res['Agent'] + " LR:" + df_res['LR'].astype(str) + " G:" + df_res['Gamma'].astype(str)
-                
-                selected_ids = st.multiselect("Select Agents to Compare", df_res['ID'].unique(), default=df_res['ID'].unique())
-                
-                if st.button("Update Plot"):
-                     # Filter
-                     subset = df_res[df_res['ID'].isin(selected_ids)]
-                     
-                     # Plot 4 Superimposed
-                     fig_comp = make_subplots(rows=2, cols=2, subplot_titles=("Avg Reward", "Wear Margin", "Violation Rate", "Replacement Rate"))
-                     
-                     import plotly.colors as pc
-                     
-                     # Initialize color map if not exists
-                     if 'agent_colors' not in st.session_state:
-                         st.session_state.agent_colors = {}
-                         
-                     # Use Tableau 10 palette (Pastel-ish/Standard Tableau)
-                     palette = pc.qualitative.T10
-                     
-                     for idx, row in subset.iterrows():
-                         agent_id = row['ID']
-                         
-                         # Assign color if not assigned
-                         if agent_id not in st.session_state.agent_colors:
-                             # Pick next color cyclically
-                             next_color_idx = len(st.session_state.agent_colors) % len(palette)
-                             st.session_state.agent_colors[agent_id] = palette[next_color_idx]
-                         
-                         color = st.session_state.agent_colors[agent_id]
-    
-                         metrics = row['full_metrics']
-                         
-                         # Smooth window
-                         w = max(10, int(len(metrics['rewards']) * 0.1))
+def show_queue(slot, tasks):
+    slot.dataframe(pd.DataFrame([{
+        "Agent": t["label"], "Status": t["status"],
+        "Score": "" if t["score"] is None else f"{t['score']:.3f}",
+        "Timesteps": "" if t.get("steps") is None else f"{t['steps']:,}",
+        "Updates": "" if t.get("updates") is None else str(t["updates"]),
+        "α": f"{t['lr']:g}", "γ": f"{t['gamma']:g}",
+    } for t in tasks]), hide_index=True)
 
-                         # Reward
-                         fig_comp.add_trace(go.Scatter(y=metrics['rewards'], line=dict(color=color, width=1), opacity=0.3, legendgroup=row['ID'], showlegend=False), row=1, col=1)
-                         fig_comp.add_trace(go.Scatter(y=smooth_data(metrics['rewards'], w), line=dict(color=color, width=3), name=row['ID'], legendgroup=row['ID']), row=1, col=1)
-                         
-                         # Margin
-                         fig_comp.add_trace(go.Scatter(y=metrics['margins'], line=dict(color=color, width=1), opacity=0.3, legendgroup=row['ID'], showlegend=False), row=1, col=2)
-                         fig_comp.add_trace(go.Scatter(y=smooth_data(metrics['margins'], w), line=dict(color=color, width=3), name=row['ID'], legendgroup=row['ID'], showlegend=False), row=1, col=2)
-                         
-                         # Add steady-state shaded region
-                         if 'T_ss' in row and row['T_ss'] is not None and row['T_ss'] > 0:
-                             t_ss_val = row['T_ss']
-                             # If T_ss is larger than length, clamp it
-                             t_ss_val = min(t_ss_val, len(metrics['margins'])-1)
-                             
-                             fig_comp.add_vrect(
-                                 x0=t_ss_val, 
-                                 x1=len(metrics['margins']),
-                                 fillcolor=color, 
-                                 opacity=0.1,
-                                 layer="below", 
-                                 line_width=0,
-                                 row=1, col=2
-                             )
-                         
-                         # Violations
-                         fig_comp.add_trace(go.Scatter(y=metrics['violations'], line=dict(color=color, width=1), opacity=0.3, legendgroup=row['ID'], showlegend=False), row=2, col=1)
-                         fig_comp.add_trace(go.Scatter(y=smooth_data(metrics['violations'], w), line=dict(color=color, width=3), name=row['ID'], legendgroup=row['ID'], showlegend=False), row=2, col=1)
-                         
-                         # Replacements
-                         fig_comp.add_trace(go.Scatter(y=metrics['replacements'], line=dict(color=color, width=1), opacity=0.3, legendgroup=row['ID'], showlegend=False), row=2, col=2)
-                         fig_comp.add_trace(go.Scatter(y=smooth_data(metrics['replacements'], w), line=dict(color=color, width=3), name=row['ID'], legendgroup=row['ID'], showlegend=False), row=2, col=2)
-                     
-                     filename = st.session_state.get('data_filename', 'Unknown')
-                     comp_title = f"Agent Comparison | Data: {filename}"
-                     fig_comp.update_layout(height=700, template="plotly_white", title_text=comp_title)
-                     st.plotly_chart(fig_comp, use_container_width=True, key="custom_agent_comparison")
-            else:
-                 st.info("No successful training runs to display.")
 
-    # EVALUATION TAB
-    with right_tabs[2]:
-        # === EVALUATION RESULTS DISPLAY ===
-        if st.session_state.eval_results is not None:
-            # st.markdown("---")
-            eval_results = st.session_state.eval_results
-            eval_file_name = st.session_state.get('eval_file_name', 'Unknown')
-            
-            # Check if this is an error response
-            if eval_results.get('error') == True:
-                # Error occurred during evaluation - don't display results
-                st.warning("❌ Evaluation could not be completed. See the error message above for details.")
-            else:
-                # Successful evaluation - display results
-                st.header(f"Evaluation Results   ⏵   {st.session_state.eval_model_name}")
-                st.subheader(f'Test File: {eval_file_name}', divider=True)
-                # st.subheader(f'Agent: {st.session_state.eval_model_name} | Test File: {eval_file_name}')
-                # st.info(f"📁 Test Data File: **{eval_file_name}**")
-                
-                # Display model override warning if applicable
-                # if eval_results.get('model_override', False):
-                    # st.warning(f"Replacement suggested at timestep {eval_results.get('override_timestep', 'N/A')}.")
-                
-                # Display IAR bounds if available
-                # if 'IAR_lower' in eval_results and 'IAR_upper' in eval_results:
-                #     # st.markdown(f"**Agent: {st.session_state.eval_model_name}**")
-                #     col_IAR1, col_IAR2, col_IAR3, col_IAR4 = st.columns(4)
-                #     with col_IAR1:
-                #         st.metric("Wear Threshold", f"{eval_results['wear_threshold']:.2f}", border=True)
-                #     with col_IAR2:
-                #         st.metric("Ideal Replacement Range", f"± {100.0*rl_pdm.IAR_RANGE:.2f}%", border=True)
-                #     with col_IAR3:
-                #         st.metric("Test file", eval_file_name, border=True)
-                #     with col_IAR4:   
-                #         st.metric("Evaluation Steps", len(eval_results['timesteps']), border=True)
-                       
-                # Display metrics
-                col_m1, col_m2, col_m3, col_m4, col_m5 = st.columns(5)
-                with col_m1:
-                    st.metric("Tool Usage %", f"{100*eval_results['tool_usage_pct']:.1f}%" if eval_results.get('tool_usage_pct') is not None else 'N/A', help="t_FR / T_wt", border=True)
-                with col_m2:
-                    st.metric("Lambda (λ)", eval_results.get('lambda', 'N/A'), help="T_wt - t_FR. Ideal is zero.", border=True)
-                with col_m3:
-                    st.metric("Threshold Violations", eval_results['threshold_violations'], help="Number of timesteps where wear exceeded threshold.", border=True)
-                with col_m4:
-                    st.metric("Wear Threshold Timestep (T_wt)", eval_results.get('T_wt', 'N/A'), help="Timestep where tool wear first crosses the threshold.", border=True)
-                with col_m5:
-                    st.metric("First Replacement at (t_FR)", eval_results.get('t_FR', 'N/A'), help="Timestep of the first replacement action.", border=True)
-                    
-                
-                # Plot evaluation results
-                fig_eval = plot_evaluation_results(eval_results, st.session_state.eval_model_name)
-                st.plotly_chart(fig_eval, use_container_width=True, key="evaluation_results_plot")
-                
-                # Action buttons at bottom
-                col_btn1, col_btn2, col_spacer = st.columns([1, 1, 3])
-                with col_btn1:
-                    if st.button("✓ Save Results", use_container_width=True):
-                        if save_evaluation_results_to_excel(eval_results, st.session_state.eval_model_name, eval_file_name):
-                            pass  # Toast message already shown in function
-                with col_btn2:
-                    if st.button("⌧ Clear Results", use_container_width=True):
-                        st.session_state.eval_results = None
-                        st.session_state.eval_error = None
-                        st.rerun()
+def execute_run():
+    """Work through the queue. Any click reruns the script, which ends this loop between updates."""
+    run = ss.run
+    # The previous page state stays on screen, dimmed, until a script ends. Hide it during the run.
+    st.html('<style>.stMain [data-stale="true"], '
+            '.stMain [data-testid="stLayoutWrapper"]:has(> [data-testid="stExpander"]) { display: none; }</style>')
+    # The same module settings that the original app changed before training.
+    rl_pdm.TIMESTEPS = run["timesteps"]
+    rl_pdm.USE_TOOL_AGE = run["use_age"]
+    rl_pdm.WEAR_THRESHOLD = run["threshold"]
+
+    head, stop = st.columns([4, 1], vertical_alignment="center")
+    progress = head.empty()
+    stop.button("Stop training", on_click=stop_run, width="stretch", icon=":material/stop_circle:")
+    live, queue = st.columns([3, 2], gap="medium")
+    title, chart = live.empty(), live.empty()
+    table = queue.empty()
+
+    for task in run["tasks"]:
+        if task["status"] == "Training":  # left over from an interrupted pass
+            task["status"] = "Waiting"
+
+    i = 0
+    while True:
+        if i >= len(run["tasks"]):
+            add_attention_phase(run)
+            if i >= len(run["tasks"]):
+                break
+        task = run["tasks"][i]
+        i += 1
+        if task["status"] != "Waiting":
+            continue
+        task["status"] = "Training"
+        done = sum(t["status"] in ("Done", "Failed") for t in run["tasks"])
+        total = len(run["tasks"])
+
+        def on_update(_, metrics, task=task, done=done, total=total):
+            episodes = len(metrics["rewards"])
+            share = min(1.0, metrics["steps"] / run["timesteps"])
+            progress.progress(min(1.0, (done + share) / total),
+                              text=f"Agent {done + 1} of {total}: {task['label']}, "
+                                   f"timestep {metrics['steps']:,} of {run['timesteps']:,}, episode {episodes:,}"
+                                   f". Learning updates so far: {metrics['updates']}")
+            chart.plotly_chart(charts.training_curves(
+                [{"name": task["label"], "color": charts.SERIES[0], "metrics": metrics}], height=520),
+                theme=None, key=f"live_{len(ss.results)}_{episodes}")
+
+        progress.progress(done / total, text=f"Agent {done + 1} of {total}: {task['label']}, starting")
+        title.subheader(f"Training {task['label']}")
+        show_queue(table, run["tasks"])
+
+        result = rl_pdm.train_single_model(run["data"]["path"], task["algo"], task["lr"], task["gamma"],
+                                           on_update, attention_type=task["attention"],
+                                           data_filename=run["data"]["name"])
+        result.update({"Attention": task["attention"], "Label": task["label"], "Data": run["data"]["name"],
+                       "Episodes": result.get("Episodes run"), "Tool age": run["use_age"]})
+        ss.results.append(result)
+        task["status"] = "Failed" if "error" in result else "Done"
+        task["score"] = result.get("Weighted Score")
+        task["steps"], task["updates"] = result.get("Timesteps"), result.get("Updates")
+        show_queue(table, run["tasks"])
+
+    run["state"] = "done"
+    st.rerun()
+
+
+# --- SAVING ---
+def append_to_excel(path, rows, id_column=None):
+    """Add rows to a results workbook, keeping whatever is already in it."""
+    new = pd.DataFrame(rows)
+    old = pd.read_excel(path) if path.exists() else None
+    if id_column:
+        first = 0
+        if old is not None and id_column in old and old[id_column].notna().any():
+            first = int(old[id_column].max()) + 1
+        new.insert(0, id_column, range(first, first + len(new)))
+    combined = new if old is None else pd.concat([old, new], ignore_index=True)
+    combined.to_excel(path, index=False, sheet_name="Results")
+
+
+def save_buttons(rows, path, csv_name, key, id_column=None):
+    left, right, _ = st.columns([1, 1, 2])
+    if left.button("Add to Excel log", key=f"{key}_xlsx", disabled=not HAS_EXCEL, width="stretch",
+                   icon=":material/table_view:",
+                   help=f"Appends to {path.name} in the app folder." if HAS_EXCEL
+                   else "Needs the openpyxl package: pip install openpyxl"):
+        try:
+            append_to_excel(path, rows, id_column)
+            st.toast(f"Added {len(rows)} row{'s' if len(rows) != 1 else ''} to {path.name}",
+                     icon=":material/check:")
+        except Exception as e:
+            st.error(f"{path.name} was not updated: {e}. If it is open in Excel, close it and try again.")
+    right.download_button("Download CSV", pd.DataFrame(rows).to_csv(index=False), file_name=csv_name,
+                          mime="text/csv", key=f"{key}_csv", width="stretch", icon=":material/download:")
+
+
+def training_rows(results):
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return [{
+        "Date": now, "Agent": r["Agent"], "Training data": r["Data"], "Episodes": r["Episodes"],
+        "Tool age as input": r["Tool age"], "LR": r["LR"], "Gamma": r["Gamma"],
+        "Avg Wear Margin": r["Avg Wear Margin"], "Avg Reward": r["Avg Reward"],
+        "Avg Violations": r["Avg Violations"], "Avg Replacements": r["Avg Replacements"],
+        "T_ss": r["T_ss"], "Sigma_ss": r["Sigma_ss"], "Weighted Score": r["Weighted Score"],
+        "Model file name": r["model_filename"], "Timesteps": r["Timesteps"], "Policy updates": r["Updates"],
+    } for r in results]
+
+
+def evaluation_row(evaluation):
+    result, meta = evaluation["result"], evaluation["result"].get("training_metadata", {})
+    get = lambda key: meta.get(key, "N/A")  # noqa: E731
+    return {
+        "Date-Time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "Model Name": evaluation["model"], "Test File": evaluation["data"],
+        "Algorithm": get("algorithm"), "Attention Mechanism": meta.get("attention_mechanism") or "None",
+        "Training Data": get("training_data"), "Learning Rate": get("learning_rate"), "Gamma": get("gamma"),
+        "Episodes": get("episodes"), "Finite Horizon": get("finite_horizon"),
+        "Training Date": get("training_date"), "Avg Wear Margin": get("avg_wear_margin"),
+        "Avg Reward": get("avg_reward"), "Avg Violations (Train)": get("avg_violations"),
+        "Avg Replacements (Train)": get("avg_replacements"), "Weighted Score": get("weighted_score"),
+        "T_ss": get("t_ss"), "Sigma_ss": get("sigma_ss"),
+        "Tool Usage %": f"{100 * result['tool_usage_pct']:.1f}%", "Lambda": result["lambda"],
+        "Threshold Violations (Eval)": result["threshold_violations"], "T_wt": result["T_wt"],
+        "t_FR": result["t_FR"] if result["t_FR"] is not None else "N/A",
+    }
+
+
+# --- SHARED PIECES ---
+def page_top(title=None):
+    """Page title, with a label that tells this app apart from ARL-V2 in screenshots."""
+    left, right = st.columns([5, 1], vertical_alignment="center")
+    if title:
+        left.title(title)
+    # right.badge("V.5.1", icon=":material/history:", color="gray")
+
+
+def named_results(results):
+    """Unique display name per result, numbering repeats."""
+    seen, named = {}, {}
+    for r in results:
+        name = result_name(r)
+        seen[name] = seen.get(name, 0) + 1
+        named[name if seen[name] == 1 else f"{name} (run {seen[name]})"] = r
+    return named
+
+
+def agent_color(name, chosen):
+    """An agent keeps its colour when others are added or removed."""
+    taken = {ss.colors[n] for n in chosen if n in ss.colors and n != name}
+    if name not in ss.colors or ss.colors[name] in taken:
+        ss.colors[name] = next(i for i in range(len(charts.SERIES)) if i not in taken)
+    return charts.SERIES[ss.colors[name]]
+
+
+# --- HOME PAGE ---
+def home_page():
+    if is_running():
+        stop_run()
+    t = themes.colors()
+    page_top()
+    st.html(home.intro(t))
+    st.markdown(home.wear_figure(t), unsafe_allow_html=True)
+    train, evaluate, _ = st.columns([1, 1, 2])
+    if train.button("Train agents", type="primary", width="stretch", icon=":material/play_arrow:"):
+        st.switch_page(TRAIN)
+    if evaluate.button("Evaluate a saved agent", width="stretch", icon=":material/fact_check:"):
+        st.switch_page(EVALUATE)
+
+    st.write("")
+    st.header("How AutoRL finds an agent", anchor=False)
+    st.markdown("Choosing an algorithm and its settings by hand is slow. AutoRL trains the candidates, "
+                "scores them the same way and builds on the best one.")
+    st.markdown(home.pipeline_figure(t, ALGORITHMS, list(ATTENTION.values())), unsafe_allow_html=True)
+
+    st.write("")
+    st.header("How an agent learns", anchor=False)
+    st.markdown("Each agent replays a recorded tool run. At every step it reads the sensors and makes one choice.")
+    loop, rewards = st.columns(2, gap="large", vertical_alignment="center")
+    loop.markdown(home.loop_figure(t), unsafe_allow_html=True)
+    rewards.html(home.reward_table(t, rl_pdm.R1, rl_pdm.R2, rl_pdm.R3, rl_pdm.R4))
+
+
+# --- TRAIN PAGE ---
+def train_sidebar():
+    running = is_running()
+    with st.sidebar:
+        st.subheader("Training data")
+        dataset = data_picker("train_data", disabled=running)
+
+        st.subheader("Agents")
+        st.segmented_control("Pipeline", list(PIPELINES), format_func=PIPELINES.get, key="pipeline",
+                             disabled=running)
+        pipeline = ss.pipeline
+        if pipeline:
+            st.caption(PIPELINE_HELP[pipeline])
+        st.pills("Algorithms", ALGORITHMS, selection_mode="multi", key="algorithms", disabled=running)
+        if pipeline != "base":
+            st.pills("Attention mechanisms", list(ATTENTION), format_func=ATTENTION.get,
+                     selection_mode="multi", key="attention", disabled=running)
+
+        st.subheader("Hyperparameters")
+        st.number_input("Timesteps per agent", min_value=100, step=10_000, key="timesteps", disabled=running,
+                        help="One timestep is one sensor reading and one decision. PPO and REINFORCE learn after "
+                             "every 2,048 timesteps.")
+        st.text_input("Learning rate α", key="lr_text", disabled=running,
+                      help="Separate several values with commas to train one agent for each.")
+        lrs, lr_error = parse_numbers(ss.lr_text, 0, 1, high_ok=False)
+        if lr_error:
+            st.error(lr_error)
+        st.text_input("Discount factor γ", key="gamma_text", disabled=running,
+                      help="Separate several values with commas to train one agent for each.")
+        gammas, gamma_error = parse_numbers(ss.gamma_text, 0, 1, high_ok=True)
+        if gamma_error:
+            st.error(gamma_error)
+        st.pills("Network activation function", ["ReLU", "Tanh"], selection_mode="single", default="ReLU",
+                 key="activation", disabled=running)
+        # st.checkbox("Include tool age as an input", key="use_age", disabled=running,
+                    # help="Gives the agent the number of steps since the tool was fitted, beside the sensors. "
+                        #  "Off means sensors alone.")
+        st.number_input("Wear threshold for evaluation", min_value=1, step=1, key="threshold", disabled=running,
+                        help="Tool wear threshold for maintenance decisions.")
+
+        blockers = []
+        if not dataset:
+            blockers.append("choose training data")
+        elif data_problem(dataset):
+            blockers.append("fix the data file")
+        if not pipeline:
+            blockers.append("choose a pipeline")
+        if not ss.algorithms:
+            blockers.append("pick an algorithm")
+        if pipeline != "base" and not ss.attention:
+            blockers.append("pick an attention mechanism")
+        if lr_error or gamma_error:
+            blockers.append("correct the hyperparameters")
+
+        base = len(ss.algorithms or []) * len(lrs) * len(gammas)
+        extra = len(ss.attention or [])
+        count = {"autorl": base + extra, "base": base, "attention": base * extra}.get(pipeline, 0)
+        st.button(f"Train {count} agent{'s' if count != 1 else ''}" if not blockers else "Train agents",
+                  type="primary", width="stretch", icon=":material/play_arrow:",
+                  disabled=running or bool(blockers), on_click=start_run, args=(lrs, gammas))
+        if blockers and not running:
+            st.caption("To start: " + ", ".join(blockers) + ".")
+    return dataset
+
+
+def data_overview(dataset):
+    data = load_data(dataset)
+    schema, wear = schema_of(data.columns), data["tool_wear"]
+    over = np.where(wear > ss.threshold)[0]
+    st.subheader(f"Training data: {dataset['name']}")
+    cols = st.columns(4)
+    cols[0].metric("Machine data", schema if schema != "UNKNOWN" else "Other", border=True,
+                   help="Detected from the column names.")
+    cols[1].metric("Steps", f"{len(data):,}", border=True)
+    cols[2].metric("Tool wear", f"{wear.iloc[0]:.0f} to {wear.max():.0f}", border=True)
+    cols[3].metric("Passes the threshold", f"step {over[0]}" if len(over) else "never", border=True)
+    st.plotly_chart(charts.wear_curve(data, ss.threshold), theme=None, key="train_wear")
+    with st.expander("Sensor channels"):
+        st.plotly_chart(charts.sensor_grid(data, sensor_columns(data)), theme=None, key="train_sensors")
+
+
+def run_summary():
+    """What the last run did, once it is no longer running."""
+    run = ss.run
+    finished = sum(t["status"] in ("Done", "Failed") for t in run["tasks"])
+    recent = ss.results[run["first_result"]:]
+    good = good_results(recent)
+    if run["state"] == "stopped":
+        text, button = st.columns([5, 1], vertical_alignment="center")
+        text.info(f"Training stopped after {finished} of {len(run['tasks'])} agents. "
+                  "Finished agents are kept.", icon=":material/pause_circle:")
+        button.button("Resume", on_click=resume_run, width="stretch", icon=":material/play_arrow:")
+    elif good:
+        best = max(good, key=lambda r: r["Weighted Score"])
+        st.success(f"Trained {len(good)} agent{'s' if len(good) != 1 else ''} on {run['data']['name']}. "
+                   f"Best score: **{result_name(best)}** at {best['Weighted Score']:.3f}.",
+                   icon=":material/check_circle:")
+    if good:
+        st.page_link(COMPARE, label="Compare agents", icon=":material/compare_arrows:")
+    if run["best"]:
+        st.caption(f"Attention was added to the best base agent: {run['best']}.")
+    show_queue(st, run["tasks"])
+    for r in recent:
+        if "error" in r:
+            with st.expander(f"{result_name(r)} failed: {r['error'][:90]}"):
+                st.code(r.get("traceback", r["error"]))
+
+
+def train_page():
+    dataset = train_sidebar()
+    page_top("Train agents")
+    if is_running():
+        execute_run()
+        return
+    if ss.run:
+        run_summary()
+        st.divider()
+    problem = data_problem(dataset) if dataset else None
+    if problem:
+        st.error(problem)
+    elif dataset:
+        data_overview(dataset)
+    else:
+        st.markdown(
+            "Train reinforcement learning agents that decide when to replace a cutting tool, "
+            "using only sensor readings.\n\n"
+            "1. Choose a CSV of sensor data in the sidebar.\n"
+            "2. Pick algorithms and attention mechanisms, then start training.\n"
+            "3. Compare the agents, then evaluate one on a test file.")
+
+
+# --- COMPARE PAGE ---
+def results_table(named):
+    table = pd.DataFrame([{
+        "Agent": r["Label"], "α": f"{r['LR']:g}", "γ": f"{r['Gamma']:g}",
+        "Avg wear margin": r["Avg Wear Margin"], "Avg reward": r["Avg Reward"],
+        "Avg violations": r["Avg Violations"], "Avg replacements": r["Avg Replacements"],
+        "T_ss": r["T_ss"], "Sigma_ss": r["Sigma_ss"], "Weighted score": r["Weighted Score"],
+        "Timesteps": r["Timesteps"], "Updates": r["Updates"],
+    } for r in named.values()])
+    t = themes.colors()
+    mark = f"background-color: {t['tint']}; color: {t['ink']}"
+    # The same columns that the original app highlighted.
+    style = table.style.highlight_max(subset=["Avg reward", "Weighted score"], props=mark).highlight_min(
+        subset=["Avg violations", "Avg replacements", "Avg wear margin", "T_ss", "Sigma_ss"], props=mark)
+    st.dataframe(style, hide_index=True, column_config={
+        c: st.column_config.NumberColumn(format="%.3f")
+        for c in table.columns if c not in ("Agent", "α", "γ", "Timesteps", "Updates")})
+
+
+def compare_page():
+    if is_running():
+        stop_run()
+    page_top("Compare agents")
+    good = good_results()
+    if ss.run and ss.run["state"] == "stopped":
+        st.info("Training is paused. Resume it from the Train page.", icon=":material/pause_circle:")
+    if not good:
+        st.markdown("Agents trained in this session appear here with their scores and learning curves.")
+        st.page_link(TRAIN, label="Train agents", icon=":material/play_arrow:")
+        return
+
+    named = named_results(good)
+    results_table(named)
+    st.caption("Shaded cells are the best value in their column.")
+    save_buttons(training_rows(good), TRAINING_XLSX, "autorl_v1_training_results.csv", "training", id_column="ID")
+
+    score = lambda n: named[n]["Weighted Score"]  # noqa: E731
+    best_base = max((n for n, r in named.items() if not r["Attention"]), key=score, default=None)
+    best_attention = max((n for n, r in named.items() if r["Attention"]), key=score, default=None)
+    if best_base and best_attention:
+        st.subheader("Best agent comparison")
+        left, right = st.columns(2)
+        left.metric("Best base agent", f"{score(best_base):.3f}", border=True)
+        left.caption(best_base)
+        right.metric("Best attention agent", f"{score(best_attention):.3f}",
+                     delta=f"{score(best_attention) - score(best_base):+.3f} against base", border=True)
+        right.caption(best_attention)
+
+    st.subheader("Learning curves")
+    # A new key per result set resets the selection to the current best pair.
+    chosen = st.multiselect("Agents to plot", list(named), default=[n for n in (best_base, best_attention) if n],
+                            max_selections=len(charts.SERIES), key=f"compare_{len(ss.results)}_{good[0]['model_filename']}")
+    if chosen:
+        st.plotly_chart(charts.training_curves([{
+            "name": n, "color": agent_color(n, chosen), "metrics": named[n]["full_metrics"],
+            "t_ss": named[n]["T_ss"], "sigma_ss": named[n]["Sigma_ss"]} for n in chosen], height=640),
+            theme=None, key="compare_curves")
+        st.caption("Bold lines are rolling averages over 10% of the episodes. The dashed lines in the reward plot mark "
+                   "each agent's first learning update.")
+
+
+# --- EVALUATE PAGE ---
+def run_evaluation(model_name, model_path, dataset):
+    try:
+        result = rl_pdm.evaluate_trained_model(model_path, dataset["path"],
+                                               wear_threshold=float(ss.threshold), seed=42)
+    except Exception as e:
+        result = {"error": True, "message": str(e)}
+    if result.get("error"):
+        ss.evaluation = None
+        st.error(f"{model_name} could not be evaluated: {result.get('message')}")
+        return
+    ss.evaluation = {"model": model_name, "data": dataset["name"], "result": result}
+
+
+def evaluate_sidebar():
+    """Returns the chosen agent and data when a new evaluation was requested."""
+    with st.sidebar:
+        st.subheader("Agent")
+        folders = model_folders()
+        if not folders:
+            st.caption("No saved agents yet. Train one first.")
+            return None
+        folder = st.selectbox("Folder", list(folders), key="model_folder")
+        names = sorted(rl_pdm.get_available_models(folders[folder]), reverse=True,
+                       key=lambda n: os.path.getmtime(os.path.join(folders[folder], n + ".zip")))
+        name = st.selectbox("Saved agent, newest first", names, key="model_name")
+        path = os.path.join(folders[folder], name)
+        meta = rl_pdm.load_model_metadata(path)
+        schema = schema_of_model(name, meta)
+
+        # $$$ Side bar pre-trained agent info
+        if meta:
+            attention = meta.get("attention_mechanism")
+            st.caption(f"{meta.get('algorithm')} with "
+                       f"{ATTENTION.get(attention, attention) + ' attention' if attention else 'no attention'}, "
+                       f"trained on {meta.get('training_data')} for "
+                       + (f"{meta['timesteps']:,} timesteps." if meta.get("timesteps") else f"{1000*meta.get('episodes'):.1E} timesteps.")
+                       + (" Knows the tool's age." if meta.get("uses_tool_age") else ""))
+
+        st.subheader("Test data")
+        dataset = data_picker("eval_data", schema=schema)
+        problem = data_problem(dataset) if dataset else None
+        if dataset and not problem and not fits_schema(load_data(dataset), schema):
+            problem = f"{dataset['name']} has different sensors. This agent was trained on {schema} sensors."
+        if problem:
+            st.error(problem)
+        st.number_input("Wear threshold for evaluation", min_value=1, step=1, key="threshold")
+        if st.button("Evaluate agent", type="primary", width="stretch", icon=":material/fact_check:",
+                     disabled=not dataset or bool(problem)):
+            return name, path, dataset
+    return None
+
+
+def show_evaluation(evaluation):
+    result = evaluation["result"]
+    st.subheader(f"{evaluation['model']} on {evaluation['data']}")
+    cols = st.columns(5)
+    cols[0].metric("Tool usage", f"{100 * result['tool_usage_pct']:.1f}%", border=True, help="t_FR / T_wt")
+    cols[1].metric("Lambda (λ)", result["lambda"], border=True, help="T_wt - t_FR. Ideal is zero.")
+    cols[2].metric("Threshold violations", result["threshold_violations"], border=True,
+                   help="Number of timesteps where wear exceeded threshold.")
+    cols[3].metric("Passed at (T_wt)", f"step {result['T_wt']}", border=True,
+                   help="Timestep where tool wear first crosses the threshold.")
+    cols[4].metric("Replaced at (t_FR)", f"step {result['t_FR']}" if result["t_FR"] is not None else "None",
+                   border=True, help="Timestep of the first replacement action.")
+    st.plotly_chart(charts.evaluation(result), theme=None, key="evaluation_chart")
+    save_buttons([evaluation_row(evaluation)], EVALUATION_XLSX, "autorl_v1_evaluation.csv", "evaluation")
+
+
+def evaluate_page():
+    if is_running():
+        stop_run()
+    request = evaluate_sidebar()
+    page_top("Evaluate an agent")
+    if request:
+        with st.spinner("Evaluating"):
+            run_evaluation(*request)
+    if ss.evaluation:
+        show_evaluation(ss.evaluation)
+    elif not request:
+        st.markdown("Choose a saved agent and a test file in the sidebar to see when it would replace the tool, "
+                    "and how close that is to the wear threshold.")
+
+
+# --- NAVIGATION ---
+HOME = st.Page(home_page, title="Home", icon=":material/home:", default=True)
+TRAIN = st.Page(train_page, title="Train", icon=":material/model_training:")
+COMPARE = st.Page(compare_page, title="Compare", icon=":material/compare_arrows:")
+EVALUATE = st.Page(evaluate_page, title="Evaluate", icon=":material/fact_check:")
+st.navigation([HOME, TRAIN, COMPARE, EVALUATE], position="top").run()
+if ss.pop("theme_changed", False):
+    st.rerun()
